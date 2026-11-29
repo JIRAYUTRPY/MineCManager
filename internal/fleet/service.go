@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ type Service struct {
 	Guard  Guard
 	Audit  Audit
 	Client *http.Client
+	logs   logBook
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -78,6 +80,11 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/fleet/")
 	if path == "hosts" && (r.Method == http.MethodPost || r.Method == http.MethodPut) || path == "hosts/test" && r.Method == http.MethodPost {
 		s.enrollHost(w, r, actor, path == "hosts/test")
+		return
+	}
+	// Console polling is read-only and frequent; it is not audited per request.
+	if strings.HasPrefix(path, "logs/") && r.Method == http.MethodGet {
+		s.serveLog(w, r, strings.TrimPrefix(path, "logs/"), actor)
 		return
 	}
 	if e := s.Audit(actor, "", r.Method+" fleet/"+path, "intent", 0); e != nil {
@@ -339,6 +346,9 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	s.Store.mu.Unlock()
+	started := time.Now()
+	s.logOpen(j.ID, "", "running")
+	s.logAdd(j.ID, "เริ่มงาน "+j.Action+" บน "+firstNonEmpty(j.Host, "Cloudflare")+" โดย "+j.Actor)
 	var result json.RawMessage
 	var e error
 	if !s.Guard(j.Actor) {
@@ -348,6 +358,7 @@ func (s *Service) tick(ctx context.Context) {
 	}
 	if e == nil {
 		jobCtx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+		jobCtx = withLog(jobCtx, s.logSink(j.ID))
 		switch j.Action {
 		case "dns":
 			result, e = s.dns(jobCtx, cloud, j.Input)
@@ -370,6 +381,7 @@ func (s *Service) tick(ctx context.Context) {
 				}
 				key := "minecmanager/" + h.ID + "/" + server + "/" + j.ID + ".tar.gz"
 				var u string
+				logf(jobCtx, "สร้าง R2 presigned upload URL สำหรับ %s (ไม่แสดง URL)", key)
 				u, e = uploadURL(jobCtx, cloud, key)
 				if e != nil {
 					break
@@ -379,6 +391,7 @@ func (s *Service) tick(ctx context.Context) {
 			}
 			if j.Action == "r2-restore" {
 				var raw json.RawMessage
+				logf(jobCtx, "สร้าง R2 presigned download URL (ไม่แสดง URL)")
 				raw, e = s.r2Read(jobCtx, cloud, input, "r2-download")
 				if e != nil {
 					break
@@ -400,22 +413,39 @@ func (s *Service) tick(ctx context.Context) {
 	if ae := s.Audit(j.Actor, j.Host, "job:"+j.ID+":"+j.Action, "result", status); ae != nil {
 		e = errors.New("audit result failed; remote outcome may have succeeded")
 	}
+	final := "succeeded"
+	if e != nil {
+		final = "failed"
+		s.logAdd(j.ID, "ล้มเหลว: "+e.Error())
+	}
+	s.logAdd(j.ID, fmt.Sprintf("จบงาน: %s (%.1fs)", final, time.Since(started).Seconds()))
+	tail := s.logStatus(j.ID, final, true)
 	s.Store.mu.Lock()
 	defer s.Store.mu.Unlock()
 	finished := time.Now().UTC()
 	s.Store.data.Jobs[index].Finished = &finished
 	s.Store.data.Jobs[index].Input = nil
+	s.Store.data.Jobs[index].Log = tail
+	s.Store.data.Jobs[index].Status = final
 	if e != nil {
-		s.Store.data.Jobs[index].Status = "failed"
 		s.Store.data.Jobs[index].Error = e.Error()
 	} else {
-		s.Store.data.Jobs[index].Status = "succeeded"
 		s.Store.data.Jobs[index].Result = result
+	}
+	// Persisted console tails are kept only for recent jobs to bound the vault size.
+	for i := 0; i < len(s.Store.data.Jobs)-200; i++ {
+		s.Store.data.Jobs[i].Log = nil
 	}
 	// Keep a bounded recent history. Audit remains the durable operation ledger.
 	for len(s.Store.data.Jobs) > 1000 && s.Store.data.Jobs[0].Status != "queued" && s.Store.data.Jobs[0].Status != "running" {
 		s.Store.data.Jobs = s.Store.data.Jobs[1:]
 	}
 	_ = s.Store.save()
+}
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 func stringField(m map[string]any, k string) string { v, _ := m[k].(string); return v }

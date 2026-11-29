@@ -267,3 +267,46 @@ button[aria-pressed='true'] {
     padding: 15px;
   }
 }
+.console {
+  margin-block: 18px;
+  border: 1px solid #313a3c;
+  border-radius: 8px;
+  background: #0b0e0f;
+}
+.console header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #313a3c;
+}
+.console label {
+  margin: 0;
+}
+.console h2 {
+  margin: 0;
+  font-size: 15px;
+  flex: 1;
+}
+.console .state[data-status='running'] {
+  color: #a3e8d7;
+}
+.console .state[data-status='succeeded'] {
+  color: #8fe39a;
+}
+.console .state[data-status='failed'],
+.console .state[data-status='interrupted'] {
+  color: #ffc49a;
+}
+.console pre {
+  margin: 0;
+  padding: 12px 14px;
+  min-height: 120px;
+  max-height: 60vh;
+  font:
+    12.5px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}

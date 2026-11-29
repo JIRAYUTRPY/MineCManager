@@ -30,6 +30,8 @@ go vet ./...
 python3 scripts/smoke-test.py
 ```
 
+Local hot reload (Docker only, no Go install needed): `docker compose -f compose.yaml -f compose.dev.yaml up -d --build`. It mounts the source read-only and rebuilds and restarts the Panel about 2 seconds after any change under `cmd/` or `internal/`. Changes include Go, web assets and `remote.py`. Refresh the browser afterwards. It uses the same `panel-data` volume. Run `docker compose up -d --build` to return to the production image.
+
 The smoke test starts both binaries with an isolated fake systemctl; it does not operate a live VM. Optional browser verification requires Playwright with Chromium: `MCM_UI_TEST=1 python3 scripts/smoke-test.py`. Set `MCM_CHROMIUM` to a system Chromium executable if needed.
 
 - [Setup and operational recovery](docs/operations.md)

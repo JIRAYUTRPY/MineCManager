@@ -42,6 +42,7 @@ type Job struct {
 	Result   json.RawMessage `json:"result,omitempty"`
 	Error    string          `json:"error,omitempty"`
 	Actor    string          `json:"actor"`
+	Log      []LogLine       `json:"log,omitempty"`
 }
 type Schedule struct {
 	ID         string    `json:"id"`
@@ -156,7 +157,7 @@ func (s *Store) save() error {
 	return e
 }
 func publicHost(h Host) Host { h.Password = ""; h.PrivateKey = ""; return h }
-func publicJob(j Job) Job    { j.Input = nil; return j }
+func publicJob(j Job) Job    { j.Input = nil; j.Log = nil; return j }
 
 func (s *state) hostBusy(id string) bool {
 	for _, job := range s.Jobs {

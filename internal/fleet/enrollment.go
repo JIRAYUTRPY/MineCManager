@@ -44,7 +44,24 @@ func (s *Service) enrollHost(w http.ResponseWriter, r *http.Request, actor strin
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	logID := ""
+	if q := r.URL.Query().Get("log"); enrollLogPattern.MatchString(q) {
+		logID = "enroll-" + q
+		s.logOpen(logID, actor, "running")
+		ctx = withLog(ctx, s.logSink(logID))
+		logf(ctx, "ตรวจสอบ VM %s (%s)", h.ID, map[bool]string{true: "ทดสอบเท่านั้น", false: "ตรวจสอบและบันทึก"}[testOnly])
+	}
 	result, status, err := s.verifyEnrollment(ctx, h, actor, testOnly, r.Method == http.MethodPost)
+	if logID != "" {
+		final := "succeeded"
+		if err != nil {
+			final = "failed"
+			logf(ctx, "ล้มเหลว (%d): %v", status, err)
+		} else {
+			logf(ctx, "สำเร็จ: %s · %d cores · RAM %.1f GiB", h.ID, result.Metrics.CPUCount, float64(result.Metrics.RAMTotal)/(1<<30))
+		}
+		s.logStatus(logID, final, true)
+	}
 	if auditErr := s.Audit(actor, h.ID, action, "result", status); auditErr != nil {
 		http.Error(w, "audit result failed; check current host registration", http.StatusServiceUnavailable)
 		return
@@ -88,6 +105,7 @@ func (s *Service) verifyEnrollment(ctx context.Context, h Host, actor string, te
 		return result, http.StatusBadGateway, errors.New("VM returned incomplete CPU, memory or disk metrics")
 	}
 	result = enrollment{Host: publicHost(h), Metrics: metrics}
+	logf(ctx, "อ่าน CPU / RAM / Disk สำเร็จ")
 
 	s.Store.mu.Lock()
 	defer s.Store.mu.Unlock()
@@ -100,6 +118,7 @@ func (s *Service) verifyEnrollment(ctx context.Context, h Host, actor string, te
 	if testOnly {
 		return result, http.StatusOK, nil
 	}
+	logf(ctx, "บันทึก VM ลง vault ที่เข้ารหัส")
 	current, exists := s.Store.data.Hosts[h.ID]
 	if exists != existed || current != original {
 		return result, http.StatusConflict, errors.New("registration changed during verification; reload before saving")

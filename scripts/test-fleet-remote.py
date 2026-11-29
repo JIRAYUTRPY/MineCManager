@@ -58,10 +58,21 @@ class RemoteTests(unittest.TestCase):
   def read_text(path,*a,**k):
    if str(path)=='/etc/os-release':return 'ID=ubuntu\n'
    return original_read(path,*a,**k)
-  with patch.object(remote,'UNITS',units),patch.object(remote,'JVMS',jvms),patch.object(remote,'metrics',return_value={'ram_total':8<<30}),patch.object(remote,'resolve',return_value=('https://official.invalid/server.jar',hashlib.sha256(payload).hexdigest(),'sha256',21,'1')),patch.object(remote.urllib.request,'urlopen',return_value=io.BytesIO(payload)),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown'),patch.object(pathlib.Path,'read_text',read_text):
+  with patch.object(remote,'UNITS',units),patch.object(remote,'JVMS',jvms),patch.object(remote,'metrics',return_value={'ram_total':8<<30}),patch.object(remote,'resolve',return_value=('https://official.invalid/server.jar',hashlib.sha256(payload).hexdigest(),'sha256',21,'1')),patch.object(remote.urllib.request,'urlopen',return_value=io.BytesIO(payload)),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown'),patch.object(pathlib.Path,'read_text',read_text),patch.object(remote,'follow_journal',return_value=True):
    result=remote.deploy({'server':'survival','platform':'paper','version':'1.21.11','port':25565,'ram_mb':2048,'eula':True})
   self.assertEqual(result['java'],21);self.assertEqual((remote.BASE/'survival'/'server.jar').read_bytes(),payload)
   self.assertIn('-Xmx2048M', (units/'mcm-survival.service').read_text());self.assertEqual(calls[-1],('systemctl','enable','--now','mcm-survival.service'))
+ def test_live_run_streams_log_frames(self):
+  out=io.StringIO()
+  with patch.object(remote.sys,'stdout',out):
+   result=remote.run('sh','-c','echo first; echo second >&2; printf tail',live=True)
+  frames=[json.loads(l[len('MCM_LOG '):]) for l in out.getvalue().splitlines()]
+  self.assertTrue(all(l.startswith('MCM_LOG ') for l in out.getvalue().splitlines()))
+  self.assertEqual(frames[1:],['first','second','tail']);self.assertIn('first',result)
+ def test_quiet_run_emits_no_log_frames(self):
+  out=io.StringIO()
+  with patch.object(remote.sys,'stdout',out):remote.run('sh','-c','echo secret >&2; echo ok')
+  self.assertEqual(out.getvalue(),'')
  def test_command_output_limit(self):
   with self.assertRaisesRegex(ValueError,'output exceeds'):remote.run('python3','-c','print("x"*1100000)')
  def test_explicit_root_confirmation(self):
