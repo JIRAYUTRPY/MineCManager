@@ -12,6 +12,10 @@ The panel-only Compose deployment serves the Thai UI at `/fleet`. After account 
 - VM operations require root/sudo. The metrics probe reads kernel counters without creating a state directory or taking the VM lock. Other operations use `/var/lib/minecmanager/control.lock`. Jobs still share the Panel worker. SSH has network/handshake timeouts, jobs have a 45-minute context, OS commands have a 120-second limit, remote stdout and editor sizes are bounded.
 - OS command execution is deliberately arbitrary root Bash after explicit confirmation. It is not appropriate for untrusted plugin admins. The terminal is non-interactive; no PTY/WebSocket terminal, automatic firewall safety rollback, or package-management transaction UI is implemented.
 
+## Live console
+
+Jobs and host enrollment stream progress to a console in the UI. The UI polls `GET /v1/fleet/logs/<id>?since=N` every second, like Jenkins progressive console text. Enrollment uses `?log=<random hex>` and reads `enroll-<hex>`. The remote program writes `MCM_LOG <json string>` lines on stdout. The SSH runner routes them to the console and keeps the rest of stdout as the result. Remote stderr stays discarded. Only commands marked `live=True` stream their own output: apt, systemctl, and the new server's journal until Minecraft prints `Done`. Do not mark commands that can print secrets. Console polls are not audited. Logs are bounded: 5000 lines in memory per run, 50 runs kept in memory, and the last 100 lines persisted in the vault for the 200 most recent jobs.
+
 ## Paths and platform behavior
 
 | Path | Purpose |

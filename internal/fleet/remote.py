@@ -10,17 +10,30 @@ UNITS = pathlib.Path('/etc/systemd/system')
 JVMS = pathlib.Path('/usr/lib/jvm')
 UA = 'MineCManager/0.3 (https://github.com/JIRAYUTRPY/MineCManager)'
 
-def run(*args, timeout=1800):
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+def log(msg):
+    """Live console line for the Panel (MCM_LOG frame on stdout). Never pass secrets."""
+    sys.stdout.write('MCM_LOG '+json.dumps(str(msg)[:1000])+'\n'); sys.stdout.flush()
+
+def run(*args, timeout=1800, live=False):
+    """live=True streams stdout+stderr lines to the console; use only for commands without secrets."""
+    if live: log('$ '+' '.join(args))
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if live else subprocess.DEVNULL, start_new_session=True)
     selector=selectors.DefaultSelector();selector.register(p.stdout,selectors.EVENT_READ)
-    output=bytearray();deadline=time.monotonic()+timeout
+    output=bytearray();deadline=time.monotonic()+timeout;pending=b''
     try:
         while selector.get_map():
             if time.monotonic()>deadline: raise ValueError('command timeout; inspect VM state')
             for key,_ in selector.select(.2):
                 chunk=os.read(key.fileobj.fileno(),65536)
-                if not chunk: selector.unregister(key.fileobj);continue
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    if live and pending.strip(): log(pending.decode(errors='replace'))
+                    continue
                 output.extend(chunk)
+                if live:
+                    *lines,pending=(pending+chunk).replace(b'\r',b'\n').split(b'\n')
+                    for line in lines:
+                        if line.strip(): log(line.decode(errors='replace'))
                 if len(output)>1048576: raise ValueError('command output exceeds 1 MiB; redirect or filter output')
         code=p.wait(timeout=max(.1,deadline-time.monotonic()))
         if code: raise ValueError('command failed: '+args[0]+' (exit '+str(code)+')')
@@ -104,36 +117,69 @@ def metrics():
     a, idle = cpu(); time.sleep(.2); b, idle2 = cpu()
     return dict(os=pathlib.Path('/etc/os-release').read_text(), cpu_count=os.cpu_count(), cpu_percent=round(100*(1-(idle2-idle)/max(1,b-a)),1), ram_total=mem['MemTotal'], ram_available=mem['MemAvailable'], disk_total=disk.total, disk_free=disk.free, uptime_seconds=float(pathlib.Path('/proc/uptime').read_text().split()[0]))
 
+def follow_journal(sid, timeout=300):
+    """Stream the new service journal until Minecraft reports Done, the unit fails, or timeout."""
+    log('รอ Minecraft เริ่มทำงาน (แสดง journal สูงสุด '+str(timeout)+' วินาที)')
+    p=subprocess.Popen(['journalctl','-u',unit(sid),'-f','-n','50','-o','cat','--no-pager'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+    selector=selectors.DefaultSelector();selector.register(p.stdout,selectors.EVENT_READ)
+    deadline=time.monotonic()+timeout;pending=b'';checked=time.monotonic()
+    try:
+        while time.monotonic()<deadline:
+            for key,_ in selector.select(.5):
+                chunk=os.read(key.fileobj.fileno(),65536)
+                if not chunk: return False
+                *lines,pending=(pending+chunk).split(b'\n')
+                for line in lines:
+                    text=line.decode(errors='replace')
+                    if text.strip(): log('['+sid+'] '+text)
+                    if re.search(r'Done \([0-9.,]+s\)!',text): return True
+            if time.monotonic()-checked>5:
+                checked=time.monotonic()
+                if subprocess.run(['systemctl','is-failed','--quiet',unit(sid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+                    log('service อยู่ในสถานะ failed');return False
+        return False
+    finally:
+        selector.close()
+        if p.poll() is None: os.killpg(p.pid,signal.SIGKILL);p.wait()
+        p.stdout.close()
+
 def deploy(q):
     sid = ident(q['server']); root = BASE / sid; port = int(q['port']); ram = int(q['ram_mb'])
     if q.get('eula') is not True: raise ValueError('explicit Minecraft EULA acceptance required')
     if not 1024 <= port <= 65535 or not 512 <= ram <= 1048576: raise ValueError('invalid port or RAM')
     if root.exists() or (STATE/'servers'/(sid+'.json')).exists(): raise ValueError('server ID/path exists; deploy never overwrites it')
     if (UNITS/unit(sid)).exists(): raise ValueError('service already exists')
+    log('ตรวจ RAM และพอร์ต '+str(port)+' สำหรับ '+sid)
     records = list((STATE/'servers').glob('*.json'))
     reserved = sum(json.loads(p.read_text())['ram_mb'] for p in records)
     if ram*1048576 + reserved*1048576 > metrics()['ram_total'] - 512*1048576: raise ValueError('insufficient unreserved RAM (512 MiB OS reserve)')
     if any(json.loads(p.read_text())['port']==port for p in records): raise ValueError('port already reserved')
     with socket.socket() as sock: sock.bind(('0.0.0.0', port))
+    log('ค้นหา '+str(q['platform'])+' '+str(q['version'])+' จาก upstream')
     url, checksum, algorithm, java, build = resolve(q['platform'], q['version'])
+    log('พบ build '+build+' · ต้องใช้ Java '+str(java))
     os_release = pathlib.Path('/etc/os-release').read_text()
     if 'ID=ubuntu' not in os_release: raise ValueError('automated deployment supports Ubuntu only')
-    run('apt-get','update')
-    run('env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','openjdk-'+str(java)+'-jre-headless','ca-certificates')
+    run('apt-get','update',live=True)
+    run('env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','openjdk-'+str(java)+'-jre-headless','ca-certificates',live=True)
     try: pwd.getpwnam('mcm-game')
-    except KeyError: run('useradd','--system','--user-group','--home-dir',str(BASE),'--shell','/usr/sbin/nologin','mcm-game')
+    except KeyError: log('สร้างผู้ใช้ระบบ mcm-game');run('useradd','--system','--user-group','--home-dir',str(BASE),'--shell','/usr/sbin/nologin','mcm-game')
     BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
     root.mkdir(mode=0o750)
     try:
         with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':UA}),timeout=120) as response, open(root/'server.jar','wb') as f:
-            size=0; digest=hashlib.new(algorithm)
+            size=0; digest=hashlib.new(algorithm); total=int(getattr(response,'headers',{}).get('Content-Length') or 0); step=0
+            log('ดาวน์โหลด server.jar'+(' ('+str(round(total/1048576,1))+' MiB)' if total else ''))
             while True:
                 chunk=response.read(1024*1024)
                 if not chunk: break
                 size+=len(chunk)
+                mark=size*10//total if total else size//(16*1048576)
+                if mark>step: step=mark;log('ดาวน์โหลดแล้ว '+str(round(size/1048576,1))+' MiB'+(' ('+str(min(100,size*100//total))+'%)' if total else ''))
                 if size>512*1024*1024: raise ValueError('JAR exceeds 512 MiB')
                 digest.update(chunk); f.write(chunk)
         if checksum and digest.hexdigest()!=checksum: raise ValueError('upstream JAR checksum mismatch')
+        log('ตรวจ '+algorithm+' checksum ของ JAR ถูกต้อง' if checksum else 'upstream ไม่มี checksum ให้ตรวจ')
         import zipfile
         with zipfile.ZipFile(root/'server.jar') as z:
             if 'META-INF/MANIFEST.MF' not in z.namelist(): raise ValueError('invalid JAR')
@@ -145,10 +191,14 @@ def deploy(q):
         candidates=list(JVMS.glob('java-'+str(java)+'-openjdk-*/bin/java'))
         if len(candidates)!=1: raise ValueError('unable to locate requested Java runtime')
         service='[Unit]\nDescription=MineCManager '+sid+'\nAfter=network-online.target\n[Service]\nUser=mcm-game\nGroup='+str(account.pw_gid)+'\nWorkingDirectory='+str(root)+'\nExecStart='+str(candidates[0])+' -Xms512M -Xmx'+str(ram)+'M -jar server.jar nogui\nRestart=on-failure\nTimeoutStopSec=180\nKillSignal=SIGINT\nSuccessExitStatus=0 130 143\nUMask=0027\nNoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths='+str(root)+'\nProtectHome=true\nPrivateTmp=true\n[Install]\nWantedBy=multi-user.target\n'
+        log('เขียน systemd unit '+unit(sid))
         atomic(UNITS/unit(sid),service.encode(),0o644)
         record=dict(server=sid,platform=q['platform'],version=q['version'],build=build,java=java,port=port,ram_mb=ram,path=str(root),sha256=hashlib.sha256((root/'server.jar').read_bytes()).hexdigest())
         atomic(STATE/'servers'/(sid+'.json'),json.dumps(record).encode())
-        run('systemctl','daemon-reload');run('systemctl','enable','--now',unit(sid))
+        run('systemctl','daemon-reload',live=True);run('systemctl','enable','--now',unit(sid),live=True)
+        if follow_journal(sid):
+            log('Minecraft พร้อมใช้งานที่พอร์ต '+str(port));return record | {'note':'Minecraft reported Done; open the game port in the firewall'}
+        log('ยังไม่พบข้อความ Done; ตรวจ logs ของ service ต่อ')
         return record | {'note':'service started; inspect logs for Minecraft Done before connecting'}
     except Exception:
         # Retain diagnostics and any partial world. Never overwrite on retry.
@@ -178,19 +228,22 @@ def backup(q):
     sid=ident(q['server']);m=metadata(sid);root=pathlib.Path(m['path']);folder=STATE/'backups'/sid;folder.mkdir(parents=True,exist_ok=True)
     name=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+uuid.uuid4().hex[:8]+'.tar.gz';target=folder/name
     was_active=snapshot_active(sid)
-    if was_active: run('systemctl','stop',unit(sid))
+    if was_active: log('หยุด '+unit(sid)+' ชั่วคราวเพื่อสำรองข้อมูล');run('systemctl','stop',unit(sid))
     try:
         if snapshot_active(sid): raise ValueError('server did not stop')
         # Refuse links/devices so restore has an unambiguous contained tree.
         for p in root.rglob('*'):
             if p.is_symlink() or not (p.is_file() or p.is_dir()): raise ValueError('backup tree contains a link or special file')
+        log('สร้าง archive '+name);
         with tarfile.open(str(target)+'.partial','w:gz') as tar: tar.add(root,arcname='server')
         os.replace(str(target)+'.partial',target)
     finally:
-        if was_active: run('systemctl','start',unit(sid))
+        if was_active: log('เริ่ม '+unit(sid)+' อีกครั้ง');run('systemctl','start',unit(sid))
     with open(target,'rb') as f: sha=hashlib.file_digest(f,'sha256').hexdigest()
+    log('archive '+str(round(target.stat().st_size/1048576,1))+' MiB · sha256 '+sha)
     atomic(str(target)+'.sha256',sha.encode())
     if q.get('upload_url'):
+        log('อัปโหลดไป R2: '+q.get('r2_key',''))
         u=urllib.parse.urlsplit(q['upload_url']);conn=http.client.HTTPSConnection(u.hostname,timeout=180)
         conn.putrequest('PUT',u.path+'?'+u.query);conn.putheader('Content-Length',str(target.stat().st_size));conn.endheaders()
         with open(target,'rb') as f:
@@ -230,8 +283,10 @@ def restore(q):
     if not re.fullmatch(r'[0-9TZ]+-[a-f0-9]{8}\.tar\.gz',name): raise ValueError('invalid backup ID')
     target=STATE/'backups'/sid/name
     if q.get('confirm')!=sid or snapshot_active(sid): raise ValueError('stop server and confirm server ID before restoring')
+    log('ตรวจ sha256 ของ '+name)
     with open(target,'rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
     if digest!=pathlib.Path(str(target)+'.sha256').read_text(): raise ValueError('backup checksum mismatch')
+    log('แตก archive ไปยัง staging directory')
     stage=pathlib.Path(tempfile.mkdtemp(prefix='.restore-',dir=BASE))
     try:
         with tarfile.open(target) as tar:
@@ -243,7 +298,7 @@ def restore(q):
         for p in [restored,*restored.rglob('*')]:os.chown(p,account.pw_uid,account.pw_gid)
         previous=BASE/(sid+'.before-restore-'+uuid.uuid4().hex)
         if snapshot_active(sid): raise ValueError('server started during restore; stop it before retrying')
-        os.rename(root,previous)
+        log('สลับ root เดิมไปที่ '+str(previous));os.rename(root,previous)
         try: os.rename(restored,root)
         except Exception: os.rename(previous,root);raise
         return {'restored':name,'previous_root':str(previous),'state':'stopped'}
@@ -251,6 +306,7 @@ def restore(q):
 
 def main(q):
     if os.geteuid()!=0: raise ValueError('root or sudo access required')
+    log('โปรแกรมควบคุมทำงานบน '+socket.gethostname()+' · action '+str(q.get('action')))
     if q['action'] == 'metrics':
         return metrics()
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -273,7 +329,7 @@ def main(q):
             if verb=='logs':return {'output':run('journalctl','-u',service,'-n','200','--no-pager',timeout=30)}
             if verb=='status':return {'output':run('systemctl','show',service,'--property=ActiveState,SubState,MainPID,LoadState',timeout=30)}
             if q.get('confirm')!=service:raise ValueError('confirm service name')
-            return {'output':run('systemctl',verb,service)}
+            log('systemctl '+verb+' '+service);return {'output':run('systemctl',verb,service)}
         if action=='command':
             command=q.get('command','')
             if not command or len(command)>8192 or q.get('confirm')!='ROOT':raise ValueError('explicit ROOT confirmation required')

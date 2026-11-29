@@ -43,6 +43,39 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	}
 	return b.data.Write(p)
 }
+
+// logWriter routes "MCM_LOG <json string>" lines to the live log and keeps the
+// rest (the final JSON result) in the bounded result buffer.
+type logWriter struct {
+	ctx context.Context
+	out *boundedBuffer
+	buf []byte
+}
+
+func (l *logWriter) Write(p []byte) (int, error) {
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if text, ok := bytes.CutPrefix(l.buf[:i], []byte("MCM_LOG ")); ok {
+			var line string
+			if json.Unmarshal(text, &line) == nil {
+				logf(l.ctx, "%s", line)
+			}
+		} else if _, e := l.out.Write(l.buf[:i+1]); e != nil {
+			return 0, e
+		}
+		l.buf = l.buf[i+1:]
+	}
+	if len(l.buf) > l.out.max {
+		return 0, errors.New("remote output exceeds limit")
+	}
+	return len(p), nil
+}
+func (l *logWriter) flush() error { _, e := l.out.Write(l.buf); l.buf = nil; return e }
+
 func dial(ctx context.Context, h Host, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	d := net.Dialer{Timeout: 10 * time.Second}
 	c, e := d.DialContext(ctx, "tcp", net.JoinHostPort(h.Address, strconv.Itoa(h.Port)))
@@ -86,6 +119,7 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 	if h.Password != "" {
 		auth = append(auth, ssh.Password(h.Password))
 	}
+	logf(ctx, "เชื่อมต่อ SSH %s@%s:%d", h.User, h.Address, h.Port)
 	c, e := dial(ctx, h, &ssh.ClientConfig{User: h.User, Auth: auth, HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 		if ssh.FingerprintSHA256(k) != h.Fingerprint {
 			return errHostKeyMismatch
@@ -94,11 +128,14 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 	}})
 	if e != nil {
 		if errors.Is(e, errHostKeyMismatch) || errors.Is(e, errSSHNetwork) {
+			logf(ctx, "SSH ล้มเหลว: %v", e)
 			return nil, e
 		}
+		logf(ctx, "SSH ล้มเหลว: %v", errSSHHandshake)
 		return nil, errSSHHandshake
 	}
 	defer c.Close()
+	logf(ctx, "host key ตรงกับ %s และเข้าสู่ระบบสำเร็จ", h.Fingerprint)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -127,12 +164,22 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 			command = "sudo -n " + command
 		}
 	}
+	if h.User == "root" {
+		logf(ctx, "รันโปรแกรมควบคุมบน VM ในฐานะ root")
+	} else {
+		logf(ctx, "รันโปรแกรมควบคุมบน VM ผ่าน sudo")
+	}
 	session.Stdin = bytes.NewReader(b)
 	out := &boundedBuffer{max: 4 << 20}
-	session.Stdout = out
+	lw := &logWriter{ctx: ctx, out: out}
+	session.Stdout = lw
 	// stderr may contain credentials or secrets from files; never persist or expose it.
 	session.Stderr = io.Discard
-	if e = session.Run(command); e != nil {
+	if e = session.Run(command); e == nil {
+		e = lw.flush()
+	}
+	if e != nil {
+		logf(ctx, "โปรแกรมบน VM จบด้วยข้อผิดพลาด (ไม่แสดง stderr เพื่อป้องกัน secret รั่ว)")
 		return nil, errors.New("remote operation failed: verify Python 3, sudo rights, OS and connectivity; inspect VM state before retry")
 	}
 	result := bytes.TrimSpace(out.data.Bytes())

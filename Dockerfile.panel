@@ -1,3 +1,10 @@
+# Dev-only stage (compose.dev.yaml): rebuilds and restarts the Panel when mounted source changes.
+# Keep it first so a plain build still targets the final runtime stage.
+FROM golang:1.25.5-alpine AS dev
+RUN apk add --no-cache ca-certificates su-exec && addgroup -S -g 10001 mcm && adduser -S -u 10001 -G mcm mcm
+ENV MCM_PANEL_CONFIG=/data/panel.json MCM_AUDIT_PATH=/data/audit.jsonl MCM_FLEET_VAULT=/data/fleet.vault MCM_VAULT_KEY_FILE=/data/vault.key MCM_PANEL_LISTEN=0.0.0.0:9080 GOFLAGS=-buildvcs=false
+WORKDIR /src
+ENTRYPOINT ["sh", "/src/deploy/panel-dev.sh"]
 FROM golang:1.25.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./

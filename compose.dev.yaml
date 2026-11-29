@@ -1,0 +1,17 @@
+# Local hot reload: docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+# Mounts the source read-only; deploy/panel-dev.sh rebuilds and restarts the Panel on change.
+# Uses the same panel-data volume as compose.yaml.
+services:
+  panel:
+    build:
+      target: dev
+    image: minecmanager-panel-dev
+    read_only: false
+    volumes:
+      - ./:/src:ro
+      - go-build-cache:/root/.cache/go-build
+      - go-mod-cache:/go/pkg/mod
+    cap_add: [KILL]
+volumes:
+  go-build-cache:
+  go-mod-cache:

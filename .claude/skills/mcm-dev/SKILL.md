@@ -21,6 +21,7 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 | `internal/accounts/` | SQLite users/roles/sessions/preferences (`store.go`, `manage.go`); `User.Has(scope)` |
 | `internal/fleet/service.go` | `Service.Handle` routes /v1/fleet/{hosts,hosts/test,discover,zones,jobs,cloud,schedules}; `Run`/`tick` = single durable job worker + schedules |
 | `internal/fleet/store.go` | AES-GCM vault state: Host, Cloud, Job, Schedule; `publicHost/publicJob` redact secrets |
+| `internal/fleet/logs.go` | live console: `logf(ctx,…)` sink, per-job bounded log, `GET /v1/fleet/logs/<id>?since=N` (not audited); remote.py `log()` → `MCM_LOG` stdout frames, `run(..., live=True)` streams cmd output (no secrets!) |
 | `internal/fleet/{ssh,enrollment,cloud}.go` | SSH runner w/ pinned fingerprint; host enroll/probe; Cloudflare DNS + R2 presign |
 | `internal/fleet/remote.py` | **embedded** Python run on VM via sudo; stdin frame `MCM_INPUT_V1`+JSON; `main(q)` dispatches `action`: metrics, servers, deploy, files/read/write, backup, restore, r2-restore, backups, service, command |
 | `cmd/agent/` | VM agent (fixed systemd unit): plugins, config, snapshots/backup, metrics, jar validation, paper proxy |
@@ -44,6 +45,11 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 - New panel page: row in `pages` (ui.go) + section in web html/js + scope in `scopes` if new.
 - New fleet action: case in `remote.py main` + job input handling in `service.go` + UI in `fleet.js` + `api/fleet-openapi.yaml` + test in `scripts/test-fleet-remote.py` / `service_test.go`.
 - New panel/agent route: handler + openapi.yaml + test in `cmd/*/…_test.go`.
+
+## Local env (this Mac)
+- No Go/gofmt on host, and Python is 3.9 (remote.py needs 3.11+). Run checks in Docker: `docker run --rm -v "$PWD":/src -v mcm-gomod:/go/pkg/mod -v mcm-gocache:/root/.cache/go-build -w /src golang:1.25 sh -c '…'`.
+- Dev Panel with hot reload: `docker compose -f compose.yaml -f compose.dev.yaml up -d` (watcher `deploy/panel-dev.sh`). Check it with `docker compose logs --tail=5 panel` and http://127.0.0.1:9080.
+- `gh` is at /opt/homebrew/bin/gh. The remote is SSH.
 
 ## Verify (mirror CI, run cheapest first)
 ```bash

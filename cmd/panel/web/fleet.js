@@ -3,6 +3,69 @@ const { $, value: v, bind, run, show } = Panel;
 const api = (path, method, body) => Panel.api('/v1/fleet/' + path, method, body);
 let fileHash = '',
   fileTarget = '';
+// Live console (Jenkins-style progressive text): polls /v1/fleet/logs/<id>?since=N.
+let consoleSeq = 0;
+const statusText = {
+  queued: 'รอคิว',
+  waiting: 'รอเริ่ม',
+  running: 'กำลังทำงาน',
+  succeeded: 'สำเร็จ',
+  failed: 'ล้มเหลว',
+  interrupted: 'ถูกขัดจังหวะ'
+};
+function consoleBox() {
+  let box = $('jobConsole');
+  if (!box) {
+    box = document.createElement('section');
+    box.id = 'jobConsole';
+    box.className = 'console';
+    box.innerHTML =
+      '<header><h2></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button">ปิด</button></header><pre aria-live="polite"></pre>';
+    box.querySelector('button').onclick = () => {
+      consoleSeq++;
+      box.hidden = true;
+    };
+    const anchor = document.querySelector('main section.output');
+    anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
+  }
+  box.hidden = false;
+  return box;
+}
+async function follow(id, title, settled) {
+  const seq = ++consoleSeq,
+    box = consoleBox(),
+    pre = box.querySelector('pre'),
+    state = box.querySelector('.state'),
+    auto = box.querySelector('input');
+  box.querySelector('h2').textContent = title;
+  pre.replaceChildren();
+  let since = 0,
+    finished = false,
+    extra = 0;
+  settled?.finally(() => (finished = true));
+  while (seq === consoleSeq) {
+    let r;
+    try {
+      r = await api('logs/' + id + '?since=' + since);
+    } catch (e) {
+      state.textContent = 'อ่าน log ไม่ได้: ' + e.message;
+      return;
+    }
+    if (seq !== consoleSeq) return;
+    if (r.lines.length) {
+      if (r.lines[0].n > since) pre.append('… ข้าม ' + (r.lines[0].n - since) + ' บรรทัดเก่า …\n');
+      pre.append(
+        r.lines.map((l) => '[' + new Date(l.t).toLocaleTimeString() + '] ' + l.text).join('\n') + '\n'
+      );
+      if (auto.checked) pre.scrollTop = pre.scrollHeight;
+    }
+    since = r.next;
+    state.textContent = statusText[r.status] || r.status;
+    state.dataset.status = r.status;
+    if (r.done || (finished && extra++ > 0)) return;
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+}
 async function hosts() {
   if (!$('host')) return;
   const rows = await api('hosts');
@@ -33,10 +96,13 @@ async function jobs() {
         tr.append(td);
       }
       const td = document.createElement('td'),
-        b = document.createElement('button');
+        b = document.createElement('button'),
+        l = document.createElement('button');
       b.textContent = 'ดู';
       b.onclick = () => show(j);
-      td.append(b);
+      l.textContent = 'Console';
+      l.onclick = () => follow(j.id, (j.host || 'Cloudflare') + ' / ' + j.action);
+      td.append(b, ' ', l);
       tr.append(td);
       return tr;
     })
@@ -47,6 +113,7 @@ async function job(action, input = {}, wait = false) {
   if (!cloud && !v('host')) throw Error('เลือก VM ก่อน');
   const j = await api('jobs', 'POST', { host: cloud ? '' : v('host'), action, input });
   show(j);
+  follow(j.id, (j.host || 'Cloudflare') + ' / ' + action);
   await jobs();
   if (!wait) return j;
   for (let i = 0; i < 90; i++) {
@@ -187,14 +254,21 @@ function hostInput() {
     private_key: $('privateKey').value
   };
 }
+// Enrollment is a synchronous request; its console is keyed by a client-chosen random ID.
+function enroll(path, method, input) {
+  const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''),
+    request = api(path + '?log=' + id, method, input);
+  follow('enroll-' + id, 'เชื่อมต่อ VM ' + input.id, request);
+  return request;
+}
 bind('testHost', async () => {
   const input = hostInput();
-  const result = await api('hosts/test', 'POST', input);
+  const result = await enroll('hosts/test', 'POST', input);
   show({ vm: result.id, address: result.address, metrics: result.metrics });
 });
 async function saveHost(method) {
   const input = hostInput();
-  const result = await api('hosts', method, input);
+  const result = await enroll('hosts', method, input);
   $('password').value = '';
   $('privateKey').value = '';
   await hosts();
