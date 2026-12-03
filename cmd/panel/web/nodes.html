@@ -5,9 +5,10 @@
 <p id="fleetServersEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM · <a href="/fleet/minecraft">ติดตั้ง server</a></p>
 <p class="hint">สถานะสดจาก agent ของแต่ละ VM · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done · server บน VM ที่มี agent ใช้กับหน้าปลั๊กอิน, Config, สำเนา และผู้เล่นได้ทันที</p>
 </section>{{end}}
-<section>
-<div class="card-head"><h2>Agent nodes</h2><p class="hint">server ที่มี MineCManager Agent และลงทะเบียนกับ Panel แล้ว</p></div>
-<div class="toolbar">{{template "nodeSelect" .}}{{if .User.Has "nodes:read"}}<button data-action="status">สถานะ</button>{{end}}{{if .User.Has "nodes:control"}}<span class="sep"></span><button data-action="start" class="primary">เริ่ม</button><button data-action="restart">รีสตาร์ต</button><button data-action="stop" class="danger">หยุด</button>{{end}}</div>
+<section id="agentNodes">
+<div class="card-head"><h2>Agent nodes</h2><p class="hint">{{if .User.Has "admin:fleet"}}server ที่ติดตั้ง MineCManager Agent เอง (<code>setup.py game</code>) · server บน VM ใน Fleet อยู่ในตารางด้านบนแล้ว{{else}}server ที่มี MineCManager Agent และลงทะเบียนกับ Panel แล้ว{{end}}</p></div>
+<p id="agentNodesEmpty" class="empty" hidden>ยังไม่มี Agent node ที่ติดตั้งเอง</p>
+<div class="toolbar" id="agentNodeControls">{{template "nodeSelect" .}}{{if .User.Has "nodes:read"}}<button data-action="status">สถานะ</button>{{end}}{{if .User.Has "nodes:control"}}<span class="sep"></span><button data-action="start" class="primary">เริ่ม</button><button data-action="restart">รีสตาร์ต</button><button data-action="stop" class="danger">หยุด</button>{{end}}</div>
 </section>
 {{end}}
 

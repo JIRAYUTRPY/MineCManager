@@ -269,10 +269,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "audit unavailable", 503)
 			return
 		}
-		out := []map[string]string{}
+		out := []map[string]any{}
 		for _, n := range view.cfg.Nodes {
 			if view.allowedNode(id, n.ID) {
-				out = append(out, map[string]string{"id": n.ID})
+				out = append(out, map[string]any{"id": n.ID, "fleet": n.Fleet})
 			}
 		}
 		writeJSON(w, 200, out)

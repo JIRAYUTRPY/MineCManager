@@ -117,6 +117,8 @@ const { chromium } = require('playwright');
     await page.goto(base + '/nodes');
     await page.waitForFunction(() => document.querySelector('#fleetServerRows')?.textContent.includes('gamesurvivalpaper 1.21.11'));
     if (await page.locator('#fleetServerRows button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
+    // Fleet servers are not repeated in the Agent nodes section below the Fleet table.
+    await page.waitForFunction(() => !document.querySelector('#agentNodesEmpty').hidden && document.querySelector('#agentNodeControls').hidden);
     await page.locator('#fleetServerRows button', { hasText: 'Logs' }).click();
     await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('ok'));
     await page.goto(base + '/fleet/jobs');

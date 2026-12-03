@@ -142,7 +142,13 @@ bind('removeNode', async () => {
 run(async () => {
   const node = $('node');
   if (node?.tagName === 'SELECT') {
-    const nodes = await Panel.api('/v1/nodes');
+    let nodes = await Panel.api('/v1/nodes');
+    // On the status page the Fleet table already lists Fleet servers with their controls.
+    if ($('fleetServers') && $('agentNodes')) {
+      nodes = nodes.filter((n) => !n.fleet);
+      $('agentNodesEmpty').hidden = nodes.length > 0;
+      $('agentNodeControls').hidden = nodes.length === 0;
+    }
     node.replaceChildren(...nodes.map((n) => new Option(n.id, n.id)));
     Panel.restore('node');
     const wanted = new URLSearchParams(location.search).get('node');
