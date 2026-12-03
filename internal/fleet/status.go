@@ -21,12 +21,24 @@ type HostStatus struct {
 	// Installed Minecraft servers from the latest successful metrics or servers job.
 	Servers     json.RawMessage `json:"servers,omitempty"`
 	ServersSeen *time.Time      `json:"servers_seen,omitempty"`
+	Agent       *AgentSummary   `json:"agent,omitempty"`
+}
+
+// AgentSummary is the public view of a VM's agent node (never the token).
+type AgentSummary struct {
+	Node      string    `json:"node"`
+	Server    string    `json:"server"`
+	Bridge    bool      `json:"bridge"`
+	Installed time.Time `json:"installed"`
 }
 
 func (s *state) hostStatuses() []HostStatus {
 	out := []HostStatus{}
 	for _, h := range s.Hosts {
 		st := HostStatus{Host: publicHost(h), State: "unknown"}
+		if n, ok := s.Agents[h.ID]; ok {
+			st.Agent = &AgentSummary{Node: n.Node, Server: n.Server, Bridge: n.Bridge, Installed: n.Installed}
+		}
 		for i := len(s.Jobs) - 1; i >= 0; i-- {
 			j := s.Jobs[i]
 			if j.Host != h.ID {

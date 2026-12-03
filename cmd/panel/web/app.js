@@ -59,13 +59,30 @@ window.Panel = (() => {
   $('output')?.parentElement.addEventListener('toggle', (e) => {
     if (e.target.open) $('outputNew').hidden = true;
   });
+  // Click and submit handlers: errors go to the modal; the triggering button shows a spinner
+  // (aria-busy) and ignores repeat clicks until the handler finishes. It does not touch
+  // `disabled`, which some handlers manage themselves.
+  const busy = new WeakSet();
   const run = (fn) => async (event) => {
     event?.preventDefault();
+    const target = event?.currentTarget;
+    const button =
+      target instanceof HTMLButtonElement ? target : target?.querySelector?.('button:not([type="button"])');
+    if (button && busy.has(button)) return;
     if (event) message('');
+    if (button) {
+      busy.add(button);
+      button.setAttribute('aria-busy', 'true');
+    }
     try {
       await fn(event);
     } catch (err) {
       message(err.message, true);
+    } finally {
+      if (button) {
+        busy.delete(button);
+        button.removeAttribute('aria-busy');
+      }
     }
   };
   const bind = (id, fn) => $(id)?.addEventListener('click', run(fn));
@@ -186,5 +203,33 @@ window.Panel = (() => {
       location.replace('/login');
     })
   );
-  return { $, value, api, bind, run, show, message, ask, askText, restore, remember };
+  // Fleet server tables: the Agent cell shows the node (with links) or a button to install it.
+  const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
+  function agentCell(st, sv, install) {
+    const td = document.createElement('td');
+    td.className = 'agent-cell';
+    const a = st.agent;
+    if (a && a.server === sv.server) {
+      const badge = document.createElement('span');
+      badge.className = 'badge-ok';
+      badge.textContent = 'เชื่อมแล้ว' + (a.bridge ? ' · bridge' : '');
+      const links = [['ปลั๊กอิน', '/nodes/plugins'], ['Config', '/nodes/config']].map(([text, href]) => {
+        const l = document.createElement('a');
+        l.href = href + '?node=' + encodeURIComponent(a.node);
+        l.textContent = text;
+        return l;
+      });
+      td.append(badge, ' ', links[0], ' · ', links[1]);
+    } else if (a) {
+      td.textContent = 'Agent ของ VM นี้ใช้กับ ' + a.server;
+    } else {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'เชื่อม Agent';
+      b.onclick = run(install);
+      td.append(b);
+    }
+    return td;
+  }
+  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, agentCell, bridgeFits };
 })();

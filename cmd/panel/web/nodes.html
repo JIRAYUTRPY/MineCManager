@@ -1,93 +1,122 @@
 {{define "nodes"}}
 {{if .User.Has "admin:fleet"}}<section id="fleetServers">
-<div class="vm-head"><h2>Minecraft บน VM</h2><small id="fleetServersSeen"></small><button id="refreshFleetServers" type="button">รีเฟรช</button></div>
-<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>สถานะ</th><th></th></tr></thead><tbody id="fleetServerRows"></tbody></table></div>
-<p id="fleetServersEmpty" hidden>ยังไม่มี Minecraft server บน VM · <a href="/fleet/minecraft">ติดตั้ง server</a></p>
-<p><small>server ที่ติดตั้งผ่าน Fleet · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done</small></p>
+<div class="vm-head"><h2>Minecraft บน VM</h2><small id="fleetServersSeen"></small><button id="refreshFleetServers" type="button" class="ghost">รีเฟรช</button></div>
+<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>สถานะ</th><th>Agent</th><th></th></tr></thead><tbody id="fleetServerRows"></tbody></table></div>
+<p id="fleetServersEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM · <a href="/fleet/minecraft">ติดตั้ง server</a></p>
+<p class="hint">server ที่ติดตั้งผ่าน Fleet · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done · “เชื่อม Agent” เปิดใช้หน้าปลั๊กอิน, Config, สำเนา และผู้เล่น</p>
 </section>{{end}}
 <section>
-<h2>Agent nodes</h2>
-<p><small>server ที่ติดตั้ง MineCManager Agent (<code>setup.py game</code>) และลงทะเบียนกับ Panel</small></p>
-{{template "nodeSelect" .}}
-<div class="row">{{if .User.Has "nodes:read"}}<button data-action="status">สถานะ</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="start">เริ่ม</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="stop">หยุด</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="restart">รีสตาร์ต</button>{{end}}</div>
+<div class="card-head"><h2>Agent nodes</h2><p class="hint">server ที่มี MineCManager Agent และลงทะเบียนกับ Panel แล้ว</p></div>
+<div class="toolbar">{{template "nodeSelect" .}}{{if .User.Has "nodes:read"}}<button data-action="status">สถานะ</button>{{end}}{{if .User.Has "nodes:control"}}<span class="sep"></span><button data-action="start" class="primary">เริ่ม</button><button data-action="restart">รีสตาร์ต</button><button data-action="stop" class="danger">หยุด</button>{{end}}</div>
 </section>
 {{end}}
 
 {{define "plugins"}}
 <section>
-{{template "nodeSelect" .}}
-{{if .User.Has "plugins:read"}}<button id="plugins">รายการ plugins</button>{{end}}<label>ชื่อไฟล์ <input id="plugin" placeholder="Example.jar"></label>{{if .User.Has "plugins:read"}}<button id="pluginInfo">รายละเอียด / เวอร์ชัน</button>{{end}}{{if .User.Has "plugins:write"}}<label>ไฟล์ JAR <input id="jar" type="file" accept=".jar"></label>
-<label>SHA-256 ปัจจุบัน (เว้นว่างเมื่อติดตั้งใหม่) <input id="pluginHash" size="65"></label><button id="upload">ติดตั้ง / แทนที่</button><label>เวอร์ชัน SHA-256 ที่จะคืนค่า <input id="pluginVersion" size="65"></label><button id="rollbackPlugin">คืนค่า plugin</button><button id="deletePlugin">ลบ plugin</button><small>ต้องหยุดเซิร์ฟเวอร์ก่อนเปลี่ยน plugin</small>{{end}}
+<div class="card-head"><h2>ปลั๊กอิน</h2><p class="hint">ต้องหยุดเซิร์ฟเวอร์ก่อนเปลี่ยน plugin ทุกการแทนที่หรือลบเก็บเวอร์ชันเดิมไว้คืนค่าได้</p></div>
+<div class="toolbar">{{template "nodeSelect" .}}{{if .User.Has "plugins:read"}}<button id="plugins">รายการ plugins</button>{{end}}</div>
+<label>ชื่อไฟล์ <input id="plugin" placeholder="Example.jar"></label>
+{{if .User.Has "plugins:read"}}<div class="toolbar"><button id="pluginInfo">รายละเอียด / เวอร์ชัน</button></div>{{end}}
 </section>
+{{if .User.Has "plugins:write"}}<section>
+<div class="card-head"><h2>ติดตั้ง / แทนที่ / คืนค่า</h2></div>
+<div class="grid">
+<label>ไฟล์ JAR <input id="jar" type="file" accept=".jar"></label>
+<label>SHA-256 ปัจจุบัน (เว้นว่างเมื่อติดตั้งใหม่) <input id="pluginHash"></label>
+<label>เวอร์ชัน SHA-256 ที่จะคืนค่า <input id="pluginVersion"></label>
+</div>
+<div class="toolbar"><button id="upload" class="primary">ติดตั้ง / แทนที่</button><button id="rollbackPlugin">คืนค่า plugin</button><span class="sep"></span><button id="deletePlugin" class="danger">ลบ plugin</button></div>
+</section>{{end}}
 {{end}}
 
 {{define "config"}}
 <section>
-{{template "nodeSelect" .}}
-<label>Path <input id="configPath" value="server.properties" size="50"></label>{{if .User.Has "configs:read"}}<button id="readConfig">อ่าน</button>{{end}}<textarea id="configContent" aria-label="Config content" spellcheck="false" {{if not (.User.Has "configs:write")}}readonly{{end}}></textarea>{{if .User.Has "configs:write"}}<button id="saveConfig">บันทึก</button><label>เวอร์ชัน SHA-256 ที่จะคืนค่า <input id="configVersion" size="65"></label><button id="rollbackConfig">คืนค่า config</button>{{end}}<small>อ่านไฟล์ก่อนบันทึก ระบบตรวจเวอร์ชันและ syntax ของ JSON/YAML</small>
+<div class="card-head"><h2>ไฟล์ Config</h2><p class="hint">อ่านไฟล์ก่อนบันทึก ระบบตรวจเวอร์ชันและ syntax ของ JSON/YAML · บันทึกได้เมื่อเซิร์ฟเวอร์หยุดอยู่</p></div>
+<div class="toolbar">{{template "nodeSelect" .}}</div>
+<label>Path <input id="configPath" value="server.properties"></label>
+{{if .User.Has "configs:read"}}<div class="toolbar"><button id="readConfig">อ่าน</button></div>{{end}}
+<textarea id="configContent" aria-label="Config content" spellcheck="false" {{if not (.User.Has "configs:write")}}readonly{{end}}></textarea>
+{{if .User.Has "configs:write"}}<div class="toolbar"><button id="saveConfig" class="primary">บันทึก</button></div>
+<details class="fold"><summary>คืนค่าเวอร์ชันก่อนหน้า</summary>
+<label>เวอร์ชัน SHA-256 ที่จะคืนค่า <input id="configVersion"></label>
+<div class="toolbar"><button id="rollbackConfig" class="danger">คืนค่า config</button></div>
+</details>{{end}}
 </section>
 {{end}}
 
 {{define "snapshots"}}
 <section>
-{{template "nodeSelect" .}}
-{{if .User.Has "backups:read"}}<button id="backups">รายการ backups</button>{{end}}{{if .User.Has "backups:write"}}<button id="backup">สร้าง backup</button>{{end}}{{if .User.Has "backups:restore"}}<label>Backup ID <input id="backupID" size="40"></label><button id="restore">กู้คืน</button>{{end}}<p>
-<small>หยุดเซิร์ฟเวอร์ก่อนสำรองหรือกู้คืน เก็บ root เดิมไว้ข้าง directory เดิมหลัง restore สำเร็จ</small></p>
+<div class="card-head"><h2>สำเนาเซิร์ฟเวอร์</h2><p class="hint">หยุดเซิร์ฟเวอร์ก่อนสำรองหรือกู้คืน root เดิมจะถูกเก็บไว้ข้าง directory เดิมหลัง restore สำเร็จ</p></div>
+<div class="toolbar">{{template "nodeSelect" .}}{{if .User.Has "backups:read"}}<button id="backups">รายการ backups</button>{{end}}{{if .User.Has "backups:write"}}<button id="backup" class="primary">สร้าง backup</button>{{end}}</div>
+{{if .User.Has "backups:restore"}}<div class="grid"><label>Backup ID <input id="backupID"></label></div>
+<div class="toolbar"><button id="restore" class="danger">กู้คืน</button></div>{{end}}
 </section>
 {{end}}
 
 {{define "players"}}
 <section>
-{{template "nodeSelect" .}}
-{{if .User.Has "players:read"}}<button id="players">ผู้เล่นออนไลน์</button>{{end}}{{if .User.Has "resources:read"}}<button id="resources">ทรัพยากรที่โหลดอยู่</button>{{end}}{{if or (.User.Has "inventory:read") (.User.Has "inventory:write")}}<label>Player UUID <input id="playerUUID" size="42"></label>{{end}}{{if .User.Has "inventory:read"}}<button id="inventory">อ่าน inventory</button>{{end}}{{if .User.Has "inventory:write"}}<label>Slot (0–40) <input id="slot" type="number" min="0" max="40" value="0"></label>
+<div class="card-head"><h2>ผู้เล่นและทรัพยากร</h2><p class="hint">ต้องติดตั้ง Paper bridge และผู้เล่นต้องออนไลน์ สถิติแสดงเฉพาะของตกในพื้นที่ที่โหลดและ inventory ผู้เล่นออนไลน์ ไม่รวมผู้เล่นออฟไลน์หรือของในหีบ</p></div>
+<div class="toolbar">{{template "nodeSelect" .}}{{if .User.Has "players:read"}}<button id="players">ผู้เล่นออนไลน์</button>{{end}}{{if .User.Has "resources:read"}}<button id="resources">ทรัพยากรที่โหลดอยู่</button>{{end}}</div>
+</section>
+{{if or (.User.Has "inventory:read") (.User.Has "inventory:write")}}<section>
+<div class="card-head"><h2>Inventory</h2><p class="hint">อ่าน inventory ก่อนแก้ไขทุกครั้ง</p></div>
+<label>Player UUID <input id="playerUUID"></label>
+{{if .User.Has "inventory:read"}}<div class="toolbar"><button id="inventory">อ่าน inventory</button></div>{{end}}
+{{if .User.Has "inventory:write"}}<div class="grid">
+<label>Slot (0–40) <input id="slot" type="number" min="0" max="40" value="0"></label>
 <label>Material <input id="material" value="STONE"></label>
 <label>Amount (0 = ล้าง slot) <input id="amount" type="number" min="0" max="64" value="1"></label>
-<label>ชื่อ item (ไม่บังคับ) <input id="itemName"></label><button id="writeItem">แทนที่ item ใน slot</button>{{end}}<p>
-<small>ต้องติดตั้ง Paper bridge และผู้เล่นต้องออนไลน์ อ่าน inventory ก่อนแก้ไขทุกครั้ง สถิติแสดงเฉพาะของตกในพื้นที่ที่โหลดและ inventory ผู้เล่นออนไลน์ ไม่รวมผู้เล่นออฟไลน์หรือของในหีบ</small></p>
-</section>
+<label>ชื่อ item (ไม่บังคับ) <input id="itemName"></label>
+</div>
+<div class="toolbar"><button id="writeItem" class="primary">แทนที่ item ใน slot</button></div>{{end}}
+</section>{{end}}
 {{end}}
 
 {{define "keys"}}
 <section>
-<button id="keys">รายการ API keys</button>
-<details>
+<div class="card-head"><h2>API keys</h2><p class="hint">Key สำหรับ integration และ Agent เดิม Key ใหม่แสดงครั้งเดียวในผลลัพธ์ด้านล่าง</p></div>
+<div class="toolbar"><button id="keys">รายการ API keys</button></div>
+<details class="fold">
 <summary>สร้าง API key</summary>
+<div class="grid">
 <label>ID <input id="keyID"></label>
-<label>Scopes (คั่นด้วย comma) <input id="scopes" value="nodes:read,plugins:read" size="60"></label>
 <label>Node IDs (ว่าง = ทุก node) <input id="keyNodes"></label>
 <label>หมดอายุ (UTC, ไม่บังคับ) <input id="expiry" placeholder="2027-01-01T00:00:00Z"></label>
-<button id="createKey">สร้าง key</button>
-<p>
-<small>Key ใหม่จะแสดงครั้งเดียวในผลลัพธ์ด้านล่าง</small></p>
+</div>
+<label>Scopes (คั่นด้วย comma) <input id="scopes" value="nodes:read,plugins:read"></label>
+<div class="toolbar"><button id="createKey" class="primary">สร้าง key</button></div>
 </details>
-<details>
+<details class="fold">
 <summary>ยกเลิก key</summary>
 <label>ID <input id="revokeID"></label>
-<button id="revoke">ยกเลิกสิทธิ์</button>
+<div class="toolbar"><button id="revoke" class="danger">ยกเลิกสิทธิ์</button></div>
 </details>
 </section>
 {{end}}
 
 {{define "registrations"}}
 <section>
-<details>
+<div class="card-head"><h2>ทะเบียน Agent</h2><p class="hint">Agent ที่ติดตั้งผ่าน Fleet ลงทะเบียนให้อัตโนมัติ ส่วนนี้ใช้กับ Agent ที่ติดตั้งเองซึ่งต้อง provision token และ mTLS certificate ที่เครื่องก่อน</p></div>
+<details class="fold">
 <summary>ลงทะเบียน node</summary>
+<div class="grid">
 <label>ID <input id="nodeID"></label>
 <label>Agent URL <input id="nodeURL" placeholder="https://agent.internal:9081"></label>
 <label>Token environment variable <input id="tokenEnv" placeholder="MCM_NODE_02_TOKEN"></label>
-<button id="register">ลงทะเบียน</button>
-<small>ต้อง provision token และ mTLS certificate ที่เครื่องก่อน</small>
+</div>
+<div class="toolbar"><button id="register" class="primary">ลงทะเบียน</button></div>
 </details>
-<details>
+<details class="fold">
 <summary>นำ node ออกจากทะเบียน</summary>
 <label>ID <input id="removeNodeID"></label>
-<button id="removeNode">นำออก</button>
+<div class="toolbar"><button id="removeNode" class="danger">นำออก</button></div>
 </details>
 </section>
 {{end}}
 
 {{define "audit"}}
 <section>
-<button id="audit">โหลดบันทึกล่าสุด</button>
+<div class="card-head"><h2>บันทึก Audit</h2><p class="hint">ทุกคำสั่งที่เปลี่ยนสถานะถูกบันทึกก่อนและหลังทำงาน</p></div>
+<div class="toolbar"><button id="audit">โหลดบันทึกล่าสุด</button></div>
 </section>
 {{end}}

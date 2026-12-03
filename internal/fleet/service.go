@@ -27,10 +27,13 @@ type Service struct {
 	Client   *http.Client
 	logs     logBook
 	versions versionCache
+	// OnAgent registers a Fleet agent node with the Panel after a successful install.
+	OnAgent func(node, url string) error
+	tunnels tunnels
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "agent-install": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -175,6 +178,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			return
 		}
 		delete(s.Store.data.Hosts, id)
+		delete(s.Store.data.Agents, id)
+		defer s.dropTunnel(id)
 		for k, sc := range s.Store.data.Schedules {
 			if sc.Host == id {
 				delete(s.Store.data.Schedules, k)
@@ -231,6 +236,10 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		if q.Input == nil {
 			q.Input = map[string]any{}
+		}
+		if server, _ := q.Input["server"].(string); q.Action == "agent-install" && !idPattern.MatchString(server) {
+			http.Error(w, "valid server ID required", 400)
+			return
 		}
 		delete(q.Input, "upload_url")
 		delete(q.Input, "r2_key")
@@ -432,7 +441,22 @@ func (s *Service) tick(ctx context.Context) {
 				}
 				input["download_url"] = link["url"]
 			}
+			var node AgentNode
+			if j.Action == "agent-install" {
+				// Binary, certificates and token are added to this copy only; the job record never holds them.
+				for _, k := range []string{"agent", "agent_sha256", "ca_pem", "cert_pem", "key_pem", "token", "bridge", "bridge_sha256"} {
+					delete(input, k)
+				}
+				if node, e = s.prepareAgentInstall(jobCtx, h, input); e != nil {
+					break
+				}
+			}
 			result, e = s.Runner.Run(jobCtx, h, input)
+			if e == nil && j.Action == "agent-install" {
+				if e = s.agentInstalled(node); e != nil {
+					e = errors.New("agent installed on the VM but registering the node failed: " + e.Error())
+				}
+			}
 		}
 		cancel()
 	}

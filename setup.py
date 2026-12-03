@@ -639,8 +639,8 @@ def preflight(cfg):
         s.bind((address, port))
     if cfg["role"] == "game":
         meta = read(FLEET_STATE / "servers" / (cfg["id"] + ".json"))
-        if meta.get("platform") != "paper" or meta.get("version") != "1.21.11" or meta.get("path") != str(game_root(cfg)):
-            raise Problem("Expected a Fleet Paper 1.21.11 server with the given ID")
+        if meta.get("platform") != "paper" or not re.fullmatch(r"1\.21(?:\.[0-9]+)?", str(meta.get("version"))) or meta.get("path") != str(game_root(cfg)):
+            raise Problem("Expected a Fleet Paper 1.21.x server with the given ID")
         plugins = game_root(cfg) / "plugins"
         if plugins.exists() and any(p.name.lower().startswith(("minecmanagerbridge", "mcm-paper-bridge"))
                                     and p.suffix.lower() == ".jar" for p in plugins.iterdir()):

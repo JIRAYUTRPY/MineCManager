@@ -17,7 +17,7 @@
     }
     throw Error('งานยังทำอยู่ ดูสถานะในหน้างานล่าสุด');
   }
-  const verbText = { start: 'เริ่ม', stop: 'หยุด', restart: 'รีสตาร์ต', logs: 'Logs' };
+  const verbText = { start: 'เริ่ม', stop: 'หยุด', restart: 'รีสตาร์ต', logs: 'Logs', agent: 'ติดตั้ง Agent' };
   function button(text, onclick, disabled) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -28,10 +28,11 @@
   }
   function render(statuses) {
     const rows = [];
-    for (const st of statuses) for (const sv of st.servers || []) rows.push([st.host.id, sv]);
+    for (const st of statuses) for (const sv of st.servers || []) rows.push([st, sv]);
     $('fleetServerRows').replaceChildren(
-      ...rows.map(([host, sv]) => {
-        const tr = document.createElement('tr'),
+      ...rows.map(([st, sv]) => {
+        const host = st.host.id,
+          tr = document.createElement('tr'),
           key = host + '/' + sv.server,
           doing = busy.get(key);
         for (const text of [host, sv.server, sv.platform + ' ' + sv.version, sv.port]) {
@@ -51,7 +52,7 @@
           button('รีสตาร์ต', () => act(host, sv, 'restart'), !!doing || !sv.active),
           button('Logs', () => act(host, sv, 'logs'), !!doing)
         );
-        tr.append(state, actions);
+        tr.append(state, Panel.agentCell(st, sv, () => connect(host, sv)), actions);
         return tr;
       })
     );
@@ -92,6 +93,21 @@
       busy.delete(key);
       if (verb !== 'logs') await load(true).catch(() => render(statuses));
       else render(statuses);
+    }
+  }
+  async function connect(host, sv) {
+    if (!(await Panel.ask('ติดตั้ง Agent ให้ ' + sv.server + ' บน ' + host + '? Panel จะติดตั้ง mcm-agent ผ่าน SSH (ฟังเฉพาะ 127.0.0.1) แล้วลงทะเบียน node ' + host + '-' + sv.server))) return;
+    const restart = Panel.bridgeFits(sv) && sv.active && (await Panel.ask('รีสตาร์ต ' + sv.server + ' หลังติดตั้งเพื่อโหลด Paper bridge? ผู้เล่นจะหลุดชั่วคราว'));
+    const key = host + '/' + sv.server;
+    busy.set(key, 'agent');
+    render(statuses);
+    try {
+      const j = await fleet('jobs', 'POST', { host, action: 'agent-install', input: { server: sv.server, restart } });
+      Panel.show(await wait(j.id));
+      location.reload(); // the new node joins the Agent list below
+    } finally {
+      busy.delete(key);
+      render(statuses);
     }
   }
   bind('refreshFleetServers', () => load(true));

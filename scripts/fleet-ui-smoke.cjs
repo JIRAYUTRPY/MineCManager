@@ -93,6 +93,12 @@ const { chromium } = require('playwright');
     // The installed server appears in the list and the controls point at it.
     await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
     if ((await page.locator('#service').inputValue()) !== 'mcm-survival.service') throw Error('Installed server not selected');
+    // Agent: install it for the Fleet server, then the node is registered and linked.
+    await page.locator('#serverRows button', { hasText: 'เชื่อม Agent' }).click();
+    await page.waitForFunction(() => document.querySelector('#serverRows .badge-ok')?.textContent.includes('เชื่อมแล้ว'));
+    await page.locator('#serverRows a', { hasText: 'ปลั๊กอิน' }).click();
+    await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
+    await page.goto(base + '/fleet/minecraft');
     await page.goto(base + '/');
     await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
     // Server status page lists Fleet-installed servers with their controls.
@@ -103,7 +109,7 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('ok'));
     await page.goto(base + '/fleet/jobs');
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('deploy'));
-    await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('succeeded'));
+    await page.waitForFunction(() => document.querySelector('#jobRows [data-status="succeeded"]'));
     await page.goto(base + '/fleet/files');
     await page.locator('#host').selectOption('game');
     await page.locator('#path').fill('/srv/minecmanager/survival/server.properties');
@@ -126,7 +132,21 @@ const { chromium } = require('playwright');
     if ((await page.locator('#jobStatus').inputValue()) !== 'succeeded')
       throw Error('Job status filter lost');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
+    // Optional design review: MCM_SHOTS=<dir> saves the main pages at desktop width.
+    if (process.env.MCM_SHOTS) {
+      for (const [name, path] of [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']]) {
+        await page.goto(base + path);
+        await page.waitForLoadState('networkidle');
+        if (name === 'hosts') await page.locator('#hosts > details > summary').click();
+        await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '.png', fullPage: true });
+      }
+    }
     await page.setViewportSize({ width: 390, height: 844 });
+    if (process.env.MCM_SHOTS) {
+      await page.goto(base + '/fleet/minecraft');
+      await page.waitForLoadState('networkidle');
+      await page.screenshot({ path: process.env.MCM_SHOTS + '/mobile-minecraft.png', fullPage: true });
+    }
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
       throw Error('Mobile overflow');
     await page.screenshot({ path: '/tmp/mcm-fleet-mobile.png', fullPage: true });

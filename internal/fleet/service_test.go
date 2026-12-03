@@ -20,11 +20,15 @@ type fakeRunner struct {
 	input   map[string]any
 	err     error
 	servers string // JSON array returned by the servers action
+	metrics string // JSON returned by the metrics action, when set
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ Host, q map[string]any) (json.RawMessage, error) {
 	f.calls++
 	f.input = q
+	if q["action"] == "metrics" && f.metrics != "" {
+		return json.RawMessage(f.metrics), f.err
+	}
 	if q["action"] == "metrics" {
 		return json.RawMessage(`{"cpu_count":2,"ram_total":1024,"disk_total":4096}`), f.err
 	}

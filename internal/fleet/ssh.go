@@ -151,12 +151,14 @@ func Discover(ctx context.Context, h Host) (string, string, error) {
 	}
 	return "", "", e
 }
-func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.RawMessage, error) {
+
+// connect logs in to a host with its pinned host key, trying its addresses in order.
+func connect(ctx context.Context, h Host) (*ssh.Client, string, error) {
 	auth := []ssh.AuthMethod{}
 	if h.PrivateKey != "" {
 		k, e := ssh.ParsePrivateKey([]byte(h.PrivateKey))
 		if e != nil {
-			return nil, errPrivateKey
+			return nil, "", errPrivateKey
 		}
 		auth = append(auth, ssh.PublicKeys(k))
 	}
@@ -172,10 +174,17 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 	if e != nil {
 		if errors.Is(e, errHostKeyMismatch) || errors.Is(e, errSSHNetwork) {
 			logf(ctx, "SSH ล้มเหลว: %v", e)
-			return nil, e
+			return nil, addr, e
 		}
 		logf(ctx, "SSH ล้มเหลว: %v", errSSHHandshake)
-		return nil, errSSHHandshake
+		return nil, addr, errSSHHandshake
+	}
+	return c, addr, nil
+}
+func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.RawMessage, error) {
+	c, addr, e := connect(ctx, h)
+	if e != nil {
+		return nil, e
 	}
 	defer c.Close()
 	logf(ctx, "%s: host key ตรงกับ %s และเข้าสู่ระบบสำเร็จ", addr, h.Fingerprint)

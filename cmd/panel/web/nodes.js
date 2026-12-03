@@ -145,6 +145,11 @@ run(async () => {
     const nodes = await Panel.api('/v1/nodes');
     node.replaceChildren(...nodes.map((n) => new Option(n.id, n.id)));
     Panel.restore('node');
+    const wanted = new URLSearchParams(location.search).get('node');
+    if (wanted && nodes.some((n) => n.id === wanted)) {
+      node.value = wanted;
+      await Panel.remember('node');
+    }
   }
   if ($('audit')) await api('audit?limit=100');
   if ($('keys')) await api('keys');

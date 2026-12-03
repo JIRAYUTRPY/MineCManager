@@ -86,13 +86,15 @@ async function jobs() {
   $('jobRows').replaceChildren(
     ...rows.map((j) => {
       const tr = document.createElement('tr');
-      for (const value of [
-        (j.host || 'Cloudflare') + ' / ' + j.action,
-        j.status,
-        new Date(j.created).toLocaleString()
-      ]) {
+      for (const value of [(j.host || 'Cloudflare') + ' / ' + j.action, j.status, new Date(j.created).toLocaleString()]) {
         const td = document.createElement('td');
-        td.textContent = value;
+        if (value === j.status) {
+          const badge = document.createElement('span');
+          badge.className = 'status-badge';
+          badge.dataset.status = j.status;
+          badge.textContent = statusText[j.status] || j.status;
+          td.append(badge);
+        } else td.textContent = value;
         tr.append(td);
       }
       const td = document.createElement('td'),
@@ -413,7 +415,7 @@ function renderServers(st) {
       pick.onclick = () => pickServer(sv.server);
       const td = document.createElement('td');
       td.append(pick);
-      tr.append(state, td);
+      tr.append(state, Panel.agentCell(st, sv, () => connectAgent(sv)), td);
       return tr;
     })
   );
@@ -445,6 +447,14 @@ async function loadServers(refresh = false, select) {
   st = await current();
   renderServers(st);
   if (select && st?.servers?.some((sv) => sv.server === select)) pickServer(select);
+}
+// Agent for a Fleet server: the Panel installs mcm-agent over SSH and registers the node.
+async function connectAgent(sv) {
+  const host = v('host');
+  if (!(await Panel.ask('ติดตั้ง Agent ให้ ' + sv.server + ' บน ' + host + '? Panel จะติดตั้ง mcm-agent ผ่าน SSH (ฟังเฉพาะ 127.0.0.1) แล้วลงทะเบียน node ' + host + '-' + sv.server))) return;
+  const restart = Panel.bridgeFits(sv) && sv.active && (await Panel.ask('รีสตาร์ต ' + sv.server + ' หลังติดตั้งเพื่อโหลด Paper bridge (ใช้กับหน้าผู้เล่นและ inventory)? ผู้เล่นจะหลุดชั่วคราว'));
+  await job('agent-install', { server: sv.server, restart }, true);
+  await loadServers(true);
 }
 bind('refreshServers', () => loadServers(true));
 $('serverRows') && $('host').addEventListener('change', run(() => loadServers()));

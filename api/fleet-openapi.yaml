@@ -131,7 +131,7 @@ paths:
         running, unknown when none is retained. metrics and seen are the latest successful reading.
         Secrets are omitted. Queue a metrics job to refresh.
       responses:
-        '200': {description: 'Array of {host, state, checked, error, metrics, seen, pending} sorted by host ID'}
+        '200': {description: 'Array of {host, state, checked, error, metrics, seen, pending, servers, servers_seen, agent:{node, server, bridge, installed}} sorted by host ID; never secrets'}
   /versions:
     get:
       summary: Supported Minecraft releases of a platform, newest first, for the deploy form
@@ -167,6 +167,7 @@ paths:
         - backups: {server}
         - restore: {server, backup:filename, confirm:server-id}
         - r2-restore: {server, key:object-key, sha256:original-hash, confirm:server-id}
+        - agent-install: {server, restart?:bool} installs mcm-agent (127.0.0.1:9081, mTLS) for that Fleet server and registers node <host>-<server>; one agent per VM. Binary, certificates and token are added by the Panel at dispatch and never stored in the job. The Paper bridge is installed for Paper 1.21.x; restart:true restarts the server to load it
         - dns: {zone:zone-id, name, type:A|AAAA|CNAME|SRV, content, data:SRV-object, record_id:optional, web:boolean}
         - r2-list: {}
         - r2-download: {key:managed-object-key}
@@ -186,7 +187,7 @@ paths:
                 host: {type: string}
                 action:
                   type: string
-                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, dns, r2-list, r2-download]
+                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, agent-install, dns, r2-list, r2-download]
                 input: {type: object, additionalProperties: true}
       responses:
         '202': {description: Queued job; poll /jobs/id}

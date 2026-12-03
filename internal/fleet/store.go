@@ -57,10 +57,12 @@ type Schedule struct {
 	Actor      string    `json:"actor"`
 }
 type state struct {
-	Hosts     map[string]Host     `json:"hosts"`
-	Jobs      []Job               `json:"jobs"`
-	Schedules map[string]Schedule `json:"schedules"`
-	Cloud     Cloud               `json:"cloud"`
+	Hosts     map[string]Host      `json:"hosts"`
+	Jobs      []Job                `json:"jobs"`
+	Schedules map[string]Schedule  `json:"schedules"`
+	Cloud     Cloud                `json:"cloud"`
+	Agent     AgentAuthority       `json:"agent,omitempty"`  // private CA for Fleet agent nodes
+	Agents    map[string]AgentNode `json:"agents,omitempty"` // by host ID: one agent per VM
 }
 type Store struct {
 	mu     sync.Mutex
