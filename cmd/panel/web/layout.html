@@ -41,10 +41,10 @@
 <section><form id="passwordForm"><div class="card-head"><h2>เปลี่ยนรหัสผ่าน</h2><p class="hint">ทุก session ของบัญชีนี้จะออกจากระบบหลังเปลี่ยน</p></div><div class="grid"><label>รหัสผ่านปัจจุบัน<input type="password" id="oldPassword" required autocomplete="current-password"></label>
 <label>รหัสผ่านใหม่อย่างน้อย 12 ตัวอักษร<input id="newPassword" type="password" required minlength="12" autocomplete="new-password"></label></div>
 <div class="toolbar"><button class="primary">บันทึกและเข้าสู่ระบบใหม่</button></div></form></section>{{end}}
-{{define "overview"}}{{if .User.Has "admin:fleet"}}<section id="vmStatus"><div class="vm-head"><h2>สถานะ VM</h2><span id="vmSummary" class="pill"></span><button id="checkAll" type="button">ตรวจสถานะทั้งหมด</button><a class="button ghost" href="/fleet">เพิ่ม / จัดการ VM →</a></div>
+{{define "overview"}}{{if .User.Has "admin:fleet"}}<section id="vmStatus"><div class="vm-head"><h2>สถานะ VM</h2><span id="vmSummary" class="pill"></span><a class="button ghost" href="/fleet">เพิ่ม / จัดการ VM →</a></div>
 <p id="vmEmpty" class="empty" hidden>ยังไม่มี VM ใน Panel · <a href="/fleet">เพิ่มเครื่องแรก</a></p>
 <div id="vmCards" class="vm-cards" aria-live="polite"></div>
-<p class="hint">สถานะมาจากการอ่าน CPU / RAM / Disk ครั้งล่าสุด เปิดหน้านี้จะตรวจใหม่เฉพาะเครื่องที่ข้อมูลเก่ากว่า 5 นาที</p></section>
+<p class="hint">ข้อมูลสดจาก agent ของแต่ละ VM อัปเดตเองทันทีที่มีการเปลี่ยนแปลง</p></section>
 {{else}}<p>เข้าสู่ระบบในชื่อ <strong>{{.User.Name}}</strong> ด้วยบทบาท <strong>{{.User.Role}}</strong> · เลือกเมนูด้านซ้ายเพื่อเริ่มใช้งาน</p>{{end}}{{end}}
 {{define "hostSelect"}}<label>เครื่อง VM <select id="host"></select></label>{{end}}
 {{define "nodeSelect"}}<label>Node {{if .User.Has "nodes:read"}}<select id="node"></select>{{else}}<input id="node" placeholder="Server ID">{{end}}</label>{{end}}

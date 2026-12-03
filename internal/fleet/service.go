@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,13 +28,24 @@ type Service struct {
 	Client   *http.Client
 	logs     logBook
 	versions versionCache
-	// OnAgent registers a Fleet agent node with the Panel after a successful install.
+	// OnAgent registers a Fleet node <host>-<server> with the Panel when its VM agent reports it.
 	OnAgent func(node, url string) error
-	tunnels tunnels
+	// RequireAgent routes every job except vm-agent-install (and Cloudflare) through the VM's
+	// agent and refuses jobs for VMs without a connected agent. Off in tests that use Runner alone.
+	RequireAgent bool
+	AgentURL     string // URL agents dial (MCM_AGENT_URL); empty: reverse SSH tunnel to AgentListen
+	AgentListen  string // the Panel's local agent endpoint address, e.g. 127.0.0.1:47811
+	tunnels      tunnels
+	hub          hub
+	nodeMu       sync.Mutex
+	nodes        map[string][2]string // Fleet node ID → host, server
 }
 
+// cloudActions run on the Panel itself; every other action runs on a VM.
+var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true}
+
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "agent-install": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -95,7 +107,20 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 	}
 	// Console polling is read-only and frequent; it is not audited per request.
 	if strings.HasPrefix(path, "logs/") && r.Method == http.MethodGet {
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "logs/"), "/stream"); ok {
+			s.serveLogStream(w, r, id, actor)
+			return
+		}
 		s.serveLog(w, r, strings.TrimPrefix(path, "logs/"), actor)
+		return
+	}
+	// Live streams (server-sent events): state and jobs are not audited per update; tails are.
+	if path == "events" && r.Method == http.MethodGet {
+		s.serveEvents(w, r)
+		return
+	}
+	if path == "tail" && r.Method == http.MethodGet {
+		s.serveTail(w, r, actor)
 		return
 	}
 	if e := s.Audit(actor, "", r.Method+" fleet/"+path, "intent", 0); e != nil {
@@ -170,7 +195,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		result = out
 	case path == "status" && r.Method == "GET":
-		result = s.Store.data.hostStatuses()
+		result = s.statuses()
 	case strings.HasPrefix(path, "hosts/") && r.Method == "DELETE":
 		id := strings.TrimPrefix(path, "hosts/")
 		if s.Store.data.hostBusy(id) {
@@ -179,7 +204,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		delete(s.Store.data.Hosts, id)
 		delete(s.Store.data.Agents, id)
-		defer s.dropTunnel(id)
+		defer func() { s.hub.drop(id); go s.ensureTunnels() }()
 		for k, sc := range s.Store.data.Schedules {
 			if sc.Host == id {
 				delete(s.Store.data.Schedules, k)
@@ -237,8 +262,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		if q.Input == nil {
 			q.Input = map[string]any{}
 		}
-		if server, _ := q.Input["server"].(string); q.Action == "agent-install" && !idPattern.MatchString(server) {
-			http.Error(w, "valid server ID required", 400)
+		if s.RequireAgent && !cloudActions[q.Action] && q.Action != "vm-agent-install" && s.hub.get(q.Host) == nil {
+			http.Error(w, "install the VM agent first (or wait for it to reconnect): every operation after adding a VM runs through its agent", 409)
 			return
 		}
 		delete(q.Input, "upload_url")
@@ -248,6 +273,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		j := Job{ID: newID(), Host: q.Host, Action: q.Action, Input: q.Input, Status: "queued", Actor: actor, Created: time.Now().UTC()}
 		s.Store.data.Jobs = append(s.Store.data.Jobs, j)
 		result = publicJob(j)
+		go s.hub.notify()
 		mutate = true
 		status = 202
 	case path == "cloud" && r.Method == "GET":
@@ -319,6 +345,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 	reply(w, status, result)
 }
 func (s *Service) Run(ctx context.Context) {
+	s.ensureTunnels()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -385,6 +412,7 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	s.Store.mu.Unlock()
+	s.hub.notify()
 	started := time.Now()
 	s.logOpen(j.ID, "", "running")
 	s.logAdd(j.ID, "เริ่มงาน "+j.Action+" บน "+firstNonEmpty(j.Host, "Cloudflare")+" โดย "+j.Actor)
@@ -441,21 +469,23 @@ func (s *Service) tick(ctx context.Context) {
 				}
 				input["download_url"] = link["url"]
 			}
-			var node AgentNode
-			if j.Action == "agent-install" {
-				// Binary, certificates and token are added to this copy only; the job record never holds them.
-				for _, k := range []string{"agent", "agent_sha256", "ca_pem", "cert_pem", "key_pem", "token", "bridge", "bridge_sha256"} {
+			switch {
+			case j.Action == "vm-agent-install":
+				// SSH installs the agent; binary, certificates and token are added to this copy only.
+				for _, k := range []string{"agent", "agent_sha256", "ca_pem", "cert_pem", "key_pem", "token", "bridge", "bridge_sha256", "host", "panel_url"} {
 					delete(input, k)
 				}
+				var node AgentNode
 				if node, e = s.prepareAgentInstall(jobCtx, h, input); e != nil {
 					break
 				}
-			}
-			result, e = s.Runner.Run(jobCtx, h, input)
-			if e == nil && j.Action == "agent-install" {
-				if e = s.agentInstalled(node); e != nil {
-					e = errors.New("agent installed on the VM but registering the node failed: " + e.Error())
+				if result, e = s.Runner.Run(jobCtx, h, input); e == nil {
+					e = s.agentInstalled(jobCtx, node)
 				}
+			case s.RequireAgent:
+				result, e = agentRunner{s}.Run(jobCtx, h, input)
+			default:
+				result, e = s.Runner.Run(jobCtx, h, input)
 			}
 		}
 		cancel()
@@ -495,6 +525,7 @@ func (s *Service) tick(ctx context.Context) {
 		s.Store.data.Jobs = s.Store.data.Jobs[1:]
 	}
 	_ = s.Store.save()
+	go s.hub.notify()
 }
 func firstNonEmpty(a, b string) string {
 	if a != "" {

@@ -203,33 +203,126 @@ window.Panel = (() => {
       location.replace('/login');
     })
   );
-  // Fleet server tables: the Agent cell shows the node (with links) or a button to install it.
-  const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
-  function agentCell(st, sv, install) {
-    const td = document.createElement('td');
-    td.className = 'agent-cell';
-    const a = st.agent;
-    if (a && a.server === sv.server) {
-      const badge = document.createElement('span');
-      badge.className = 'badge-ok';
-      badge.textContent = 'เชื่อมแล้ว' + (a.bridge ? ' · bridge' : '');
-      const links = [['ปลั๊กอิน', '/nodes/plugins'], ['Config', '/nodes/config']].map(([text, href]) => {
-        const l = document.createElement('a');
-        l.href = href + '?node=' + encodeURIComponent(a.node);
-        l.textContent = text;
-        return l;
-      });
-      td.append(badge, ' ', links[0], ' · ', links[1]);
-    } else if (a) {
-      td.textContent = 'Agent ของ VM นี้ใช้กับ ' + a.server;
-    } else {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = 'เชื่อม Agent';
-      b.onclick = run(install);
-      td.append(b);
+  // Live Fleet data: one server-sent event stream per page, shared by every view on it.
+  // "status" lists every VM (agent, live metrics, servers); "jobs" the recent jobs.
+  const liveLast = {},
+    liveSubs = { status: new Set(), jobs: new Set() };
+  let liveSource;
+  function live(event, fn) {
+    if (!liveSource) {
+      liveSource = new EventSource('/v1/fleet/events');
+      for (const name of Object.keys(liveSubs))
+        liveSource.addEventListener(name, (e) => {
+          liveLast[name] = JSON.parse(e.data);
+          for (const f of liveSubs[name]) f(liveLast[name]);
+        });
     }
-    return td;
+    liveSubs[event].add(fn);
+    if (liveLast[event]) fn(liveLast[event]);
+    return () => liveSubs[event].delete(fn);
   }
-  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, agentCell, bridgeFits };
+
+  // Console docked on the right: a job's progress or a server's live log, streamed.
+  const statusText = {
+    queued: 'รอคิว',
+    waiting: 'รอเริ่ม',
+    running: 'กำลังทำงาน',
+    succeeded: 'สำเร็จ',
+    failed: 'ล้มเหลว',
+    interrupted: 'ถูกขัดจังหวะ',
+    live: 'สด',
+    ended: 'จบแล้ว'
+  };
+  let consoleStop = () => {};
+  function consoleBox(title) {
+    consoleStop();
+    let box = $('jobConsole');
+    if (!box) {
+      box = document.createElement('section');
+      box.id = 'jobConsole';
+      box.className = 'console';
+      box.innerHTML =
+        '<header><h2></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button">ปิด</button></header><pre aria-live="polite"></pre>';
+      box.querySelector('button').onclick = () => {
+        consoleStop();
+        box.hidden = true;
+      };
+      const anchor = document.querySelector('main > .output');
+      anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
+    }
+    box.hidden = false;
+    box.querySelector('h2').textContent = title;
+    box.querySelector('pre').replaceChildren();
+    const pre = box.querySelector('pre'),
+      state = box.querySelector('.state'),
+      auto = box.querySelector('input');
+    return {
+      append(text) {
+        pre.append(text + '\n');
+        if (pre.childNodes.length > 4000) pre.firstChild.remove();
+        if (auto.checked) pre.scrollTop = pre.scrollHeight;
+      },
+      status(s, label) {
+        state.textContent = label || statusText[s] || s;
+        state.dataset.status = s;
+      }
+    };
+  }
+  const stamp = (t) => '[' + new Date(t).toLocaleTimeString() + '] ';
+  // follow streams a job (or synchronous request) console until it is done.
+  function follow(id, title, settled) {
+    const view = consoleBox(title),
+      source = new EventSource('/v1/fleet/logs/' + encodeURIComponent(id) + '/stream?since=0');
+    let done = false,
+      seen = 0;
+    const stop = () => source.close();
+    consoleStop = stop;
+    source.addEventListener('lines', (e) => {
+      const page = JSON.parse(e.data);
+      if (page.lines.length && page.lines[0].n > seen) view.append('… ข้าม ' + (page.lines[0].n - seen) + ' บรรทัดเก่า …');
+      for (const l of page.lines) view.append(stamp(l.t) + l.text);
+      seen = page.next;
+      view.status(page.status);
+      if (page.done) {
+        done = true;
+        stop();
+      }
+    });
+    source.onerror = () => {
+      if (!done) view.status('failed', 'การเชื่อมต่อ log หลุด');
+      stop();
+    };
+    // A synchronous request that fails before its console opens never reports done.
+    settled?.finally(() => setTimeout(() => !done && stop(), 1500));
+  }
+  // tail streams a Minecraft server's journal through its VM agent.
+  function tail(host, server) {
+    const view = consoleBox('Live log · ' + server + ' บน ' + host),
+      source = new EventSource('/v1/fleet/tail?host=' + encodeURIComponent(host) + '&server=' + encodeURIComponent(server));
+    consoleStop = () => source.close();
+    view.status('live');
+    source.addEventListener('line', (e) => view.append(JSON.parse(e.data)));
+    source.addEventListener('end', () => {
+      view.status('ended');
+      source.close();
+    });
+    source.onerror = () => {
+      view.status('failed', 'อ่าน log ไม่ได้ (agent ออฟไลน์?)');
+      source.close();
+    };
+  }
+  // waitJob resolves with a job's result once the live stream reports it finished.
+  function waitJob(id) {
+    return new Promise((resolve, reject) => {
+      const stop = live('jobs', (list) => {
+        const j = list.find((x) => x.id === id);
+        if (!j || ['queued', 'running'].includes(j.status)) return;
+        stop();
+        if (j.status !== 'succeeded') return reject(Error(j.error || j.status));
+        api('/v1/fleet/jobs/' + encodeURIComponent(id)).then((full) => resolve(full.result), reject);
+      });
+    });
+  }
+  const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
+  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, waitJob, statusText, bridgeFits };
 })();

@@ -73,14 +73,23 @@ const { chromium } = require('playwright');
     await page.locator('#password').fill('secret-password');
     await page.locator('#hostMenu summary').click();
     await page.locator('#addHost').click();
-    await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('4 cores'));
     await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('สำเร็จ: game'));
     if ((await page.locator('#jobConsole pre').innerText()).includes('secret-password')) throw Error('Console leaked password');
     if (await page.locator('#password').inputValue()) throw Error('SSH password not cleared');
-    // Dashboard: a never-checked VM is checked on open and its card turns online with metrics.
+    // Without an agent every VM action is locked, and the page says why.
+    await page.waitForFunction(() => document.querySelector('#agentState')?.textContent === 'ยังไม่ติดตั้ง');
+    await page.goto(base + '/fleet/minecraft');
+    await page.locator('#host').selectOption('game');
+    await page.waitForFunction(() => !document.querySelector('#agentBanner')?.hidden && document.querySelector('#deploy').disabled);
+    // Install the VM agent (over SSH, once); it dials back and everything goes live.
+    await page.goto(base + '/fleet');
+    await page.locator('#installAgent').click();
+    await page.waitForFunction(() => document.querySelector('#agentState')?.textContent === 'ออนไลน์');
+    await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('4 cores'));
+    // Dashboard: live card from the agent.
     await page.goto(base + '/');
     await page.waitForFunction(() => document.querySelector('.vm-card[data-state="online"]')?.textContent.includes('4 cores'));
-    if ((await page.locator('#vmSummary').innerText()) !== 'ออนไลน์ 1 / 1') throw Error('Dashboard summary wrong');
+    if ((await page.locator('#vmSummary').innerText()) !== 'agent ออนไลน์ 1 / 1') throw Error('Dashboard summary wrong');
     if (await page.locator('main a.feature').count()) throw Error('Dashboard still lists menu links');
     await page.goto(base + '/fleet/minecraft');
     await page.locator('#host').selectOption('game');
@@ -93,12 +102,15 @@ const { chromium } = require('playwright');
     // The installed server appears in the list and the controls point at it.
     await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
     if ((await page.locator('#service').inputValue()) !== 'mcm-survival.service') throw Error('Installed server not selected');
-    // Agent: install it for the Fleet server, then the node is registered and linked.
-    await page.locator('#serverRows button', { hasText: 'เชื่อม Agent' }).click();
-    await page.waitForFunction(() => document.querySelector('#serverRows .badge-ok')?.textContent.includes('เชื่อมแล้ว'));
-    await page.locator('#serverRows a', { hasText: 'ปลั๊กอิน' }).click();
+    if (!(await page.locator('#deploy').isEnabled())) throw Error('Actions stayed locked with a live agent');
+    // Live log streams the server journal through the agent.
+    await page.locator('#serverRows button', { hasText: 'Live log' }).click();
+    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('Done (1.0s)'));
+    // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
+    await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
-    await page.goto(base + '/fleet/minecraft');
+    await page.locator('#plugins').click();
+    await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('Fake.jar'));
     await page.goto(base + '/');
     await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
     // Server status page lists Fleet-installed servers with their controls.
@@ -136,7 +148,8 @@ const { chromium } = require('playwright');
     if (process.env.MCM_SHOTS) {
       for (const [name, path] of [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']]) {
         await page.goto(base + path);
-        await page.waitForLoadState('networkidle');
+        await page.waitForLoadState('load');
+        await page.waitForTimeout(800); // live streams never go idle; let the first events render
         if (name === 'hosts') await page.locator('#hosts > details > summary').click();
         await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '.png', fullPage: true });
       }
@@ -144,7 +157,7 @@ const { chromium } = require('playwright');
     await page.setViewportSize({ width: 390, height: 844 });
     if (process.env.MCM_SHOTS) {
       await page.goto(base + '/fleet/minecraft');
-      await page.waitForLoadState('networkidle');
+      await page.waitForTimeout(800);
       await page.screenshot({ path: process.env.MCM_SHOTS + '/mobile-minecraft.png', fullPage: true });
     }
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))

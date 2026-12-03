@@ -2,8 +2,7 @@
 // Dashboard: VM status cards from GET /v1/fleet/status; checks queue ordinary "metrics" jobs.
 const { $, bind, run } = Panel;
 const fleet = (path, method, body) => Panel.api('/v1/fleet/' + path, method, body);
-const stateText = { online: 'ออนไลน์', offline: 'ติดต่อไม่ได้', checking: 'กำลังตรวจ…', unknown: 'ยังไม่เคยตรวจ' };
-const staleAfter = 5 * 60e3;
+const stateText = { online: 'ออนไลน์', offline: 'ออฟไลน์', checking: 'กำลังตรวจ…', unknown: 'ยังไม่เคยตรวจ', noagent: 'ไม่มี Agent' };
 
 function el(tag, className, text) {
   const e = document.createElement(tag);
@@ -57,40 +56,27 @@ function card(st) {
     }
     c.append(el('p', '', 'Minecraft'), ul);
   }
-  if (st.state === 'offline' && st.error) c.append(el('p', 'vm-error', st.error));
+  const a = st.agent;
+  if (!a) {
+    const link = el('a', 'button primary', 'ติดตั้ง Agent →');
+    link.href = '/fleet';
+    c.append(el('p', 'vm-error', 'ยังไม่มี Agent: ติดตั้งก่อนจึงจะเห็นสถานะสด'), link);
+  } else if (!a.connected) c.append(el('p', 'vm-error', 'Agent ออฟไลน์ · แสดงข้อมูลล่าสุดที่มี'));
+  else if (st.state === 'offline' && st.error) c.append(el('p', 'vm-error', st.error));
   const notes = [];
-  if (st.checked) notes.push('ตรวจล่าสุด ' + ago(st.checked));
+  if (a?.connected) notes.push('สดจาก agent ' + (a.version || ''));
+  else if (st.checked) notes.push('ข้อมูลเมื่อ ' + ago(st.checked));
   if (m && st.state === 'offline') notes.push('ข้อมูลด้านบนจาก ' + ago(st.seen));
   if (st.pending) notes.push('งานค้าง ' + st.pending);
   if (notes.length) c.append(el('p', '', notes.join(' · ')));
   return c;
 }
 
-let timer;
-async function load() {
-  const rows = await fleet('status');
-  clearTimeout(timer);
+// Cards follow the live stream: agents push metrics and servers, so nothing is polled.
+function render(rows) {
   $('vmEmpty').hidden = rows.length > 0;
   $('vmCards').replaceChildren(...rows.map(card));
-  const online = rows.filter((r) => r.state === 'online').length;
-  $('vmSummary').textContent = rows.length ? 'ออนไลน์ ' + online + ' / ' + rows.length : '';
-  // Poll only while a check is queued or running.
-  if (rows.some((r) => r.state === 'checking')) timer = setTimeout(run(load), 2000);
-  return rows;
+  const live = rows.filter((r) => r.agent?.connected).length;
+  $('vmSummary').textContent = rows.length ? 'agent ออนไลน์ ' + live + ' / ' + rows.length : '';
 }
-async function check(rows) {
-  rows = rows.filter((r) => r.state !== 'checking');
-  if (!rows.length) return;
-  for (const r of rows)
-    await fleet('jobs', 'POST', { host: r.host.id, action: 'metrics', input: {} });
-  await load();
-}
-bind('checkAll', async () => check(await fleet('status')));
-// Opening the dashboard re-checks only hosts whose latest check is missing or older than 5 minutes.
-// A Panel without Fleet (or a failed read) is noted in place rather than raised as a modal.
-(async () => {
-  const rows = await load();
-  await check(rows.filter((r) => !r.checked || Date.now() - new Date(r.checked) > staleAfter));
-})().catch((e) => {
-  $('vmSummary').textContent = 'อ่านสถานะไม่ได้: ' + e.message;
-});
+Panel.live('status', render);

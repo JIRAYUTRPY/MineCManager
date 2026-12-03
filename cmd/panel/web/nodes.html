@@ -1,9 +1,9 @@
 {{define "nodes"}}
 {{if .User.Has "admin:fleet"}}<section id="fleetServers">
 <div class="vm-head"><h2>Minecraft บน VM</h2><small id="fleetServersSeen"></small><button id="refreshFleetServers" type="button" class="ghost">รีเฟรช</button></div>
-<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>สถานะ</th><th>Agent</th><th></th></tr></thead><tbody id="fleetServerRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>สถานะ</th><th></th></tr></thead><tbody id="fleetServerRows"></tbody></table></div>
 <p id="fleetServersEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM · <a href="/fleet/minecraft">ติดตั้ง server</a></p>
-<p class="hint">server ที่ติดตั้งผ่าน Fleet · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done · “เชื่อม Agent” เปิดใช้หน้าปลั๊กอิน, Config, สำเนา และผู้เล่น</p>
+<p class="hint">สถานะสดจาก agent ของแต่ละ VM · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done · server บน VM ที่มี agent ใช้กับหน้าปลั๊กอิน, Config, สำเนา และผู้เล่นได้ทันที</p>
 </section>{{end}}
 <section>
 <div class="card-head"><h2>Agent nodes</h2><p class="hint">server ที่มี MineCManager Agent และลงทะเบียนกับ Panel แล้ว</p></div>

@@ -42,14 +42,34 @@ R2 uses the AWS SDK S3 client, path-style account endpoint and region `auto`. Th
 
 Backup briefly stops/restarts a running game; no live save-off/save-all integration is assumed. Symlinks/special files are refused. Backup and restore require a loaded unit in a stable active or inactive state. Restore checks again before replacing the root. Local restore verifies SHA256, uses safe tar extraction and stages a new root while preserving the old one. R2 restore downloads to the VM, verifies the operator-provided original backup SHA256, then uses that flow. Restore remains stopped and has a two-rename crash window. File history, previous roots, audit and vault backups require operator retention/monitoring.
 
-## Agent nodes for Fleet servers
+## VM agent (Jenkins-style inbound agent)
 
-`agent-install` turns a Fleet server into an Agent node, so the plugin, config, snapshot and player pages work for it without opening a port on the VM:
+After a VM is added (SSH fingerprint and credentials checked), the only thing SSH does is install **mcm-vm-agent**. Every later operation goes through the agent, and the API refuses jobs for a VM whose agent is not connected (`409`). Cloudflare actions run on the Panel and are not affected.
 
-- **Install over SSH.** The Panel ships `mcm-agent` (built into the Panel image under `MCM_AGENT_BUNDLE`, matched to the VM architecture from `metrics`) and, for Paper 1.21.x, the Paper bridge. Binary, certificates and token are added to the job only at dispatch and never stored in the job record. On the VM: `/opt/minecmanager-agent/mcm-agent`, `/etc/mcm-agent/{agent.env,paper.env,tls/}`, unit `mcm-agent.service` (user `mcm-agent`, group `mcm-game`, `ProtectSystem=strict`), and a polkit rule that allows start/stop/restart of that one game unit only. The server tree becomes group-writable with setgid directories, and the game unit gets `UMask=0007`, so the agent can edit plugins and configs and restore by renaming the root.
-- **Loopback plus SSH tunnel.** The agent listens on `127.0.0.1:9081` only. The Panel dials it through the host's pinned SSH connection (`direct-tcpip`), with mutual TLS from a private ECDSA CA kept in the encrypted Fleet vault and a per-node bearer token also kept in the vault. Node URLs are `https://mcm-agent-<host>-<server>:9081`; that name resolves only through the tunnel.
-- **Registration.** On success the Panel adds `{id, url, fleet: true}` to `panel.json` (no `token_env`). Removing the VM from Fleet forgets the agent credentials, so its node stops working until the agent is installed again.
-- **Limits.** One agent per VM. The bridge supports Paper 1.21.x (`api-version: '1.21'`, built against paper-api 1.21.1); for other platforms or versions the agent is installed without it, and the player and inventory pages are unavailable.
+- **Install (`vm-agent-install`, once per VM, over SSH).**
+  - The Panel ships the binary for the VM's architecture, built into the Panel image (`MCM_AGENT_BUNDLE`), together with a client certificate from the vault CA (CN `mcm-vm-agent-<host>`) and a 64-hex token. For Paper 1.21.x servers it also ships the Paper bridge.
+  - The binary, certificate and token are added to the job only at dispatch and never stored in the job record.
+  - On the VM it writes `/opt/minecmanager-agent/mcm-vm-agent`, `/etc/mcm-agent/{agent.json,paper.env,tls/}` (all `0600` root) and the unit `mcm-vm-agent.service` (`User=root`, `Restart=always`).
+  - Every server tree becomes group `mcm-game` writable with setgid directories, and game units get `UMask=0007`, so files written by the agent stay usable by the game.
+  - The older per-server `mcm-agent.service` and its polkit rule are removed.
+- **Trust.** The agent runs as **root** and replaces SSH for everything: deploy, service control, files, OS commands, backups and the agent API of every server. Whoever controls the Panel, or holds `admin:fleet`, is root on every VM with an agent.
+- **Connection.** The agent dials out to the Panel and keeps one WebSocket (`internal/agentproto`, RFC 6455, stdlib only) over TLS 1.3:
+  - The Panel's agent endpoint (`MCM_AGENT_LISTEN`, default `127.0.0.1:47811`) requires a client certificate from the vault CA and checks that its CN, the `X-Mcm-Host` header and the token from the vault all belong to the same VM.
+  - The newest connection for a VM replaces the old one. Agents reconnect with backoff from 1 to 30 s.
+  - If `MCM_AGENT_URL` is set (a URL the VMs can reach), agents dial it directly.
+  - Otherwise the Panel holds an **SSH reverse tunnel** per VM (`tcpip-forward` of VM `127.0.0.1:47811`) with keepalives, and the agent dials `https://127.0.0.1:47811` on its own VM. Agents verify the Panel certificate name `mcm-panel` in both cases.
+- **Messages.**
+  - `hello`: the first message after connecting.
+  - `state`: sent every 2 s when changed, and at least every 10 s. It carries metrics read from `/proc` and the Fleet servers with their `systemctl is-active` state.
+  - `job.run`/`job.log`/`job.done`: the same `remote.py` (`internal/remote`) and stdin frame as SSH, with `MCM_LOG` lines streamed. Jobs on a dropped connection fail as disconnected and are never retried.
+  - `tail.start`/`tail`: `journalctl -f` of one server.
+  - `http.req`/`http.res`: the per-server agent API (`internal/agentapi`), hosted in-process for each server.
+- **Nodes.** Every server reported by a connected agent becomes node `<host>-<server>` (`fleet: true` in `panel.json`, no token env), so the plugin, config, snapshot and player pages work for every Fleet server. Node requests travel over the agent connection.
+- **Realtime to the browser (server-sent events).**
+  - `GET /v1/fleet/events` pushes `status` (every VM: agent, live metrics, servers) and `jobs` (without results) whenever they change.
+  - `GET /v1/fleet/logs/<id>/stream` streams a job console.
+  - `GET /v1/fleet/tail?host=&server=` streams a server's journal. Opening a tail is audited.
+- **Bridge.** The bridge supports Paper 1.21.x (`api-version: '1.21'`, built against paper-api 1.21.1). It is installed for those servers and loads on their next restart.
 
 ## Validation and remaining acceptance
 

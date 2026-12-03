@@ -23,8 +23,11 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 | `internal/fleet/store.go` | AES-GCM vault state: Host, Cloud, Job, Schedule; `publicHost/publicJob` redact secrets |
 | `internal/fleet/logs.go` | live console: `logf(ctx,…)` sink, per-job bounded log, `GET /v1/fleet/logs/<id>?since=N` (not audited); remote.py `log()` → `MCM_LOG` stdout frames, `run(..., live=True)` streams cmd output (no secrets!) |
 | `internal/fleet/{ssh,enrollment,cloud}.go` | SSH runner w/ pinned fingerprint; host enroll/probe; Cloudflare DNS + R2 presign |
-| `internal/fleet/remote.py` | **embedded** Python run on VM via sudo; stdin frame `MCM_INPUT_V1`+JSON; `main(q)` dispatches `action`: metrics, servers, deploy, files/read/write, backup, restore, r2-restore, backups, service, command |
-| `cmd/agent/` | VM agent (fixed systemd unit): plugins, config, snapshots/backup, metrics, jar validation, paper proxy |
+| `internal/remote/remote.py` | **embedded** Python run on VM via sudo; stdin frame `MCM_INPUT_V1`+JSON; `main(q)` dispatches `action`: metrics, servers, deploy, files/read/write, backup, restore, r2-restore, backups, service, command |
+| `cmd/vm-agent/` | **mcm-vm-agent** (root, 1/VM): dials out to the Panel (WebSocket+mTLS), streams `state`, runs jobs with `remote.py`, tails journals, hosts `internal/agentapi` per server |
+| `internal/agentapi/` | per-server agent API (plugins, config, snapshots/backup, metrics, jar validation, paper proxy); `cmd/agent` = standalone per-server agent |
+| `internal/agentproto/` | stdlib WebSocket + agent message types (`hello/state/job.*/tail/http.*`) |
+| `internal/fleet/{hub,agent,events}.go` | agent endpoint + reverse SSH tunnels, `agentRunner`, node transport, SSE (`events`, `tail`, `logs/<id>/stream`); jobs need a connected agent (`RequireAgent`) |
 | `paper-bridge/` | Java Paper plugin (Maven, Java 21) |
 | `setup.py` | release installer: subcommands `panel`, `game`, `pair`, + update service ops; Ubuntu root |
 | `api/openapi.yaml` (agent/panel), `api/fleet-openapi.yaml` | contracts — update when adding routes |
@@ -39,7 +42,7 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 - Audit: fsync intent before dispatch, result before success; audit failure = fail-closed. Never auto-retry mutations.
 - Atomic writes (stage+fsync+rename, 0600). Secrets never returned in API reads.
 - remote.py: no shell interpolation of user values; ValueError messages only are shown; uses `/var/lib/minecmanager/control.lock`.
-- Agent never takes arbitrary commands or client-chosen units.
+- Standalone `cmd/agent` never takes arbitrary commands. The Fleet VM agent is root by design (Panel = root of its VMs); it only accepts jobs from the Panel over mTLS + per-VM token.
 
 ## Adding things (checklist)
 - New panel page: row in `pages` (ui.go) + section in web html/js + scope in `scopes` if new.

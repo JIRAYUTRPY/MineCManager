@@ -482,6 +482,18 @@ func main() {
 			return s.record(auditEvent{RequestID: requestID(), KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 		}}
 		s.fleet.OnAgent = s.registerFleetNode
+		// VM agents dial in here (mutual TLS with the vault CA). Without MCM_AGENT_URL the Panel
+		// holds an SSH reverse tunnel per VM to this address, so it can stay on loopback.
+		s.fleet.RequireAgent = true
+		s.fleet.AgentURL = os.Getenv("MCM_AGENT_URL")
+		s.fleet.AgentListen = os.Getenv("MCM_AGENT_LISTEN")
+		if s.fleet.AgentListen == "" {
+			s.fleet.AgentListen = "127.0.0.1:47811"
+		}
+		go func() {
+			srv := &http.Server{Addr: s.fleet.AgentListen, Handler: http.HandlerFunc(s.fleet.ServeAgent), TLSConfig: s.fleet.AgentTLS(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
+			log.Fatal(srv.ListenAndServeTLS("", ""))
+		}()
 		go s.fleet.Run(context.Background())
 	}
 	mux := http.NewServeMux()

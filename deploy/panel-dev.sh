@@ -20,8 +20,9 @@ build() {
   # Agent bundle the Panel ships to Fleet VMs (MCM_AGENT_BUNDLE); a locally built bridge jar joins it.
   mkdir -p /opt/mcm/agent
   for arch in amd64 arm64; do
-    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o /opt/mcm/agent/mcm-agent-linux-$arch ./cmd/agent || echo "[dev] agent $arch build failed"
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-X main.version=dev-$(date +%Y%m%d%H%M)" -o /opt/mcm/agent/mcm-vm-agent-linux-$arch ./cmd/vm-agent || echo "[dev] vm-agent $arch build failed"
   done
+  rm -f /opt/mcm/agent/mcm-agent-linux-*
   jar=$(ls /src/paper-bridge/target/mcm-paper-bridge-*.jar 2>/dev/null | head -n 1)
   if [ -n "$jar" ]; then cp "$jar" /opt/mcm/agent/MineCManagerBridge.jar; else rm -f /opt/mcm/agent/MineCManagerBridge.jar; fi
   if go build -o /opt/mcm/mcm-panel.new ./cmd/panel; then

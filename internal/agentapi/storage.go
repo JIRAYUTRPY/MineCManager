@@ -1,4 +1,4 @@
-package main
+package agentapi
 
 import (
 	"context"
@@ -42,7 +42,10 @@ func (a agent) stopped(ctx context.Context) error {
 	return nil
 }
 func (a agent) stateDirectory() (string, error) {
-	p := os.Getenv("MCM_STATE_ROOT")
+	p := a.stateRoot
+	if p == "" {
+		p = os.Getenv("MCM_STATE_ROOT")
+	}
 	if !filepath.IsAbs(p) {
 		return "", errors.New("MCM_STATE_ROOT must be absolute")
 	}

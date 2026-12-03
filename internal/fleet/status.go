@@ -24,12 +24,49 @@ type HostStatus struct {
 	Agent       *AgentSummary   `json:"agent,omitempty"`
 }
 
-// AgentSummary is the public view of a VM's agent node (never the token).
+// AgentSummary is the public view of a VM's agent (never the token).
 type AgentSummary struct {
-	Node      string    `json:"node"`
-	Server    string    `json:"server"`
-	Bridge    bool      `json:"bridge"`
-	Installed time.Time `json:"installed"`
+	Connected   bool       `json:"connected"`
+	Version     string     `json:"version,omitempty"`
+	Arch        string     `json:"arch,omitempty"`
+	ConnectedAt *time.Time `json:"connected_at,omitempty"`
+	Bridge      bool       `json:"bridge"`
+	Installed   time.Time  `json:"installed"`
+}
+
+// statuses overlays the live agent view on the job-derived status: a connected agent's state is
+// the truth (online, its metrics and servers); without one, the last job results remain.
+// The caller holds Store.mu.
+func (s *Service) statuses() []HostStatus {
+	out := s.Store.data.hostStatuses()
+	for i := range out {
+		a := out[i].Agent
+		if a == nil {
+			if s.RequireAgent {
+				out[i].State, out[i].Error = "noagent", ""
+			}
+			continue
+		}
+		c := s.hub.get(out[i].Host.ID)
+		if c == nil {
+			if s.RequireAgent {
+				out[i].State = "offline"
+				out[i].Error = "agent not connected"
+			}
+			continue
+		}
+		at := c.connected
+		a.Connected, a.Version, a.Arch, a.ConnectedAt = true, c.hello.Version, c.hello.Arch, &at
+		if st, ok := s.hub.state(out[i].Host.ID); ok {
+			metrics, _ := json.Marshal(st.Metrics)
+			servers, _ := json.Marshal(st.Servers)
+			seen := st.At
+			out[i].State, out[i].Error = "online", ""
+			out[i].Metrics, out[i].Seen, out[i].Checked = metrics, &seen, &seen
+			out[i].Servers, out[i].ServersSeen = servers, &seen
+		}
+	}
+	return out
 }
 
 func (s *state) hostStatuses() []HostStatus {
@@ -37,7 +74,7 @@ func (s *state) hostStatuses() []HostStatus {
 	for _, h := range s.Hosts {
 		st := HostStatus{Host: publicHost(h), State: "unknown"}
 		if n, ok := s.Agents[h.ID]; ok {
-			st.Agent = &AgentSummary{Node: n.Node, Server: n.Server, Bridge: n.Bridge, Installed: n.Installed}
+			st.Agent = &AgentSummary{Bridge: n.Bridge, Installed: n.Installed}
 		}
 		for i := len(s.Jobs) - 1; i >= 0; i-- {
 			j := s.Jobs[i]
