@@ -19,6 +19,30 @@ class RemoteTests(unittest.TestCase):
  def test_symlink_write_rejected(self):
   p=self.base/'file';p.write_text('original');link=self.base/'link';link.symlink_to(p)
   with self.assertRaises(ValueError):remote.file_action({'action':'write','path':str(link),'confirm':str(link)})
+ def test_service_action_reports_missing_unit(self):
+  q={'service':'mcm-survival.service','verb':'start','confirm':'mcm-survival.service'}
+  with patch.object(remote,'run',return_value='LoadState=not-found\n'):
+   with self.assertRaisesRegex(ValueError,'not installed on this VM'):remote.service_action(q)
+  calls=[]
+  loaded=lambda *a,**k:calls.append((a,k)) or 'LoadState=loaded\n'
+  with patch.object(remote,'run',side_effect=loaded),patch.object(remote,'run_done',return_value=False),patch.object(remote,'follow_journal',return_value=True) as follow:
+   self.assertTrue(remote.service_action(q)['ready'])
+  self.assertEqual(calls[-1],(('systemctl','start','mcm-survival.service'),{'live':True}));follow.assert_called_once_with('survival')
+  # Stopping or restarting a server that has not reached Done yet is refused; it would crash Paper.
+  for verb in ('stop','restart'):
+   with patch.object(remote,'run',side_effect=loaded),patch.object(remote,'still_starting',return_value=True):
+    with self.assertRaisesRegex(ValueError,'still starting'):remote.service_action(q|{'verb':verb})
+  calls.clear()
+  with patch.object(remote,'run',side_effect=loaded),patch.object(remote,'run_done',return_value=True):
+   self.assertEqual(remote.service_action(q),{'output':'already running'})
+  self.assertEqual(len(calls),1)
+  with self.assertRaisesRegex(ValueError,'confirm'):remote.service_action(q|{'confirm':''})
+ def test_run_done_ignores_a_stopped_run(self):
+  shown={'ActiveState':'inactive','InvocationID':'abc'}
+  journal=type('R',(),{'stdout':b'[INFO]: Done (18.2s)! For help, type "help"'})()
+  with patch.object(remote,'unit_show',side_effect=lambda u,p:shown[p]),patch.object(remote.subprocess,'run',return_value=journal):
+   self.assertFalse(remote.run_done('mcm-survival.service'))
+   shown['ActiveState']='active';self.assertTrue(remote.run_done('mcm-survival.service'))
  def test_backup_restore_and_restart(self):
   root=remote.BASE/'survival';root.mkdir();(root/'world').mkdir();(root/'world'/'level.dat').write_bytes(b'world snapshot')
   (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'path':str(root)}))

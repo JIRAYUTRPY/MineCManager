@@ -20,12 +20,13 @@ import (
 type Guard func(actor string) bool
 type Audit func(actor, host, action, phase string, status int) error
 type Service struct {
-	Store  *Store
-	Runner Runner
-	Guard  Guard
-	Audit  Audit
-	Client *http.Client
-	logs   logBook
+	Store    *Store
+	Runner   Runner
+	Guard    Guard
+	Audit    Audit
+	Client   *http.Client
+	logs     logBook
+	versions versionCache
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -126,6 +127,17 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		reply(w, 200, map[string]string{"fingerprint": fp, "address": addr, "notice": "Compare with VM console before saving. Discovery alone is not identity verification."})
 		return
 	}
+	// Release list for the deploy form; fetched upstream outside the store lock, not audited.
+	if path == "versions" && r.Method == "GET" {
+		platform := r.URL.Query().Get("platform")
+		list, e := s.releases(r.Context(), platform)
+		if e != nil {
+			http.Error(w, e.Error(), map[bool]int{true: 400, false: 502}[e.Error() == "unsupported platform"])
+			return
+		}
+		reply(w, 200, map[string]any{"platform": platform, "versions": list})
+		return
+	}
 	if path == "zones" && r.Method == "GET" {
 		s.Store.mu.Lock()
 		cloud := s.Store.data.Cloud
@@ -154,6 +166,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			out = append(out, publicHost(h))
 		}
 		result = out
+	case path == "status" && r.Method == "GET":
+		result = s.Store.data.hostStatuses()
 	case strings.HasPrefix(path, "hosts/") && r.Method == "DELETE":
 		id := strings.TrimPrefix(path, "hosts/")
 		if s.Store.data.hostBusy(id) {

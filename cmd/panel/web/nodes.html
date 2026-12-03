@@ -1,5 +1,13 @@
 {{define "nodes"}}
+{{if .User.Has "admin:fleet"}}<section id="fleetServers">
+<div class="vm-head"><h2>Minecraft บน VM</h2><small id="fleetServersSeen"></small><button id="refreshFleetServers" type="button">รีเฟรช</button></div>
+<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>สถานะ</th><th></th></tr></thead><tbody id="fleetServerRows"></tbody></table></div>
+<p id="fleetServersEmpty" hidden>ยังไม่มี Minecraft server บน VM · <a href="/fleet/minecraft">ติดตั้ง server</a></p>
+<p><small>server ที่ติดตั้งผ่าน Fleet · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done</small></p>
+</section>{{end}}
 <section>
+<h2>Agent nodes</h2>
+<p><small>server ที่ติดตั้ง MineCManager Agent (<code>setup.py game</code>) และลงทะเบียนกับ Panel</small></p>
 {{template "nodeSelect" .}}
 <div class="row">{{if .User.Has "nodes:read"}}<button data-action="status">สถานะ</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="start">เริ่ม</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="stop">หยุด</button>{{end}}{{if .User.Has "nodes:control"}}<button data-action="restart">รีสตาร์ต</button>{{end}}</div>
 </section>

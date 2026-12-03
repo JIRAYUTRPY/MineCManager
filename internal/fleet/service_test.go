@@ -16,9 +16,10 @@ import (
 )
 
 type fakeRunner struct {
-	calls int
-	input map[string]any
-	err   error
+	calls   int
+	input   map[string]any
+	err     error
+	servers string // JSON array returned by the servers action
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ Host, q map[string]any) (json.RawMessage, error) {
@@ -26,6 +27,9 @@ func (f *fakeRunner) Run(_ context.Context, _ Host, q map[string]any) (json.RawM
 	f.input = q
 	if q["action"] == "metrics" {
 		return json.RawMessage(`{"cpu_count":2,"ram_total":1024,"disk_total":4096}`), f.err
+	}
+	if q["action"] == "servers" && f.servers != "" {
+		return json.RawMessage(`{"servers":` + f.servers + `}`), f.err
 	}
 	return json.RawMessage(`{"ok":true}`), f.err
 }

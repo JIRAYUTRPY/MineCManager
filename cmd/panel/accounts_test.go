@@ -116,6 +116,18 @@ func TestHumanAccountLifecycle(t *testing.T) {
 	call("PUT", prefs+"plugins", `{"node":"gamma"}`, staff, 200)
 	call("PUT", prefs+"nodes", `{"password":"private"}`, staff, 400)
 	call("PUT", prefs+"jobs", `{"jobStatus":"failed"}`, staff, 403)
+	// The account page's output-box setting applies to every page, per user.
+	call("PUT", prefs+"account", `{"showOutput":"maybe"}`, staff, 400)
+	if !strings.Contains(call("GET", "/nodes/plugins", "", staff, 200).Body.String(), `<details class="output" open>`) {
+		t.Fatal("output box should be open by default")
+	}
+	call("PUT", prefs+"account", `{"showOutput":"off"}`, staff, 200)
+	if !strings.Contains(call("GET", "/nodes/plugins", "", staff, 200).Body.String(), `<details class="output">`) {
+		t.Fatal("folded output setting was ignored")
+	}
+	if !strings.Contains(call("GET", "/nodes/plugins", "", owner, 200).Body.String(), `<details class="output" open>`) {
+		t.Fatal("output setting leaked to another user")
+	}
 	if err = s.accounts.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -158,13 +170,35 @@ func TestHumanAccountLifecycle(t *testing.T) {
 	call("PATCH", manage+"/staff", `{"enabled":false}`, owner, 200)
 	call("GET", prefs+"nodes", "", staff, 401)
 	call("POST", login, changedLogin, nil, 403)
+	// Admin-key recovery: any user, the owner included; old sessions end; a disabled user stays disabled.
+	s.attempts.mu.Lock()
+	s.attempts.peers = nil // the open endpoints share one per-peer budget; start this block fresh
+	s.attempts.mu.Unlock()
+	const reset = "/v1/auth/reset"
+	resetBody := func(key, user, password string) string {
+		return `{"admin_key":"` + key + `","username":"` + user + `","password":"` + password + `"}`
+	}
+	call("GET", "/reset-password", "", nil, 200)
+	call("GET", "/reset-password", "", owner, 303)
+	call("POST", reset, resetBody(other, "owner", "recovered owner passphrase"), nil, 403)
+	call("POST", reset, resetBody(primary, "nobody", "recovered owner passphrase"), nil, 403)
+	call("POST", reset, resetBody(primary, "owner", "short"), nil, 400)
+	call("POST", reset, resetBody(primary, "owner", "recovered owner passphrase"), nil, 200)
+	call("GET", manage, "", owner, 401)
+	call("POST", login, `{"username":"owner","password":"owner test passphrase"}`, nil, 403)
+	owner = call("POST", login, `{"username":"owner","password":"recovered owner passphrase"}`, nil, 200).Result().Cookies()[0]
+	call("POST", reset, resetBody(primary, "staff", "recovered staff passphrase"), nil, 200)
+	call("POST", login, `{"username":"staff","password":"recovered staff passphrase"}`, nil, 403)
 	call("POST", "/v1/auth/logout", "{}", owner, 200)
 	call("GET", manage, "", owner, 401)
 	log, err := os.ReadFile(audit.Name())
+	if !strings.Contains(string(log), `"POST /v1/auth/reset owner"`) {
+		t.Fatal("password reset not audited")
+	}
 	if err != nil || !strings.Contains(string(log), "user:owner") {
 		t.Fatal("missing user audit", err)
 	}
-	for _, secret := range []string{primary, "staff test passphrase", owner.Value} {
+	for _, secret := range []string{primary, "staff test passphrase", "recovered owner passphrase", owner.Value} {
 		if strings.Contains(string(log), secret) {
 			t.Fatal("secret in audit")
 		}

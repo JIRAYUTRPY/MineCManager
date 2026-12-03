@@ -25,7 +25,7 @@ function consoleBox() {
       consoleSeq++;
       box.hidden = true;
     };
-    const anchor = document.querySelector('main section.output');
+    const anchor = document.querySelector('main > .output');
     anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
   }
   box.hidden = false;
@@ -116,7 +116,7 @@ async function job(action, input = {}, wait = false) {
   follow(j.id, (j.host || 'Cloudflare') + ' / ' + action);
   await jobs();
   if (!wait) return j;
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 600; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const s = await api('jobs/' + j.id);
     if (s.status === 'succeeded') {
@@ -229,6 +229,23 @@ for (const field of ['privateIP', 'publicIP', 'port', 'fingerprint']) {
     $('trust').checked = false;
   });
 }
+// Credentials and the host action menu appear once a fingerprint is present (discovered or pasted).
+function syncCredentials() {
+  const ready = /^SHA256:[A-Za-z0-9+/]{43}$/.test(v('fingerprint'));
+  $('credentials').hidden = !ready;
+  $('credentialsHint').hidden = ready;
+  if (!ready) $('hostMenu').open = false;
+}
+if ($('credentials')) {
+  $('fingerprint').addEventListener('input', syncCredentials);
+  $('hostMenu').addEventListener('click', (e) => {
+    if (e.target.closest('[role=menuitem]')) $('hostMenu').open = false;
+  });
+  document.addEventListener('click', (e) => {
+    if ($('hostMenu').open && !$('hostMenu').contains(e.target)) $('hostMenu').open = false;
+  });
+  syncCredentials();
+}
 bind('discover', async () => {
   const target = { private_ip: v('privateIP'), public_ip: v('publicIP'), port: Number(v('port')) };
   if (!target.private_ip && !target.public_ip) throw Error('ใส่ Private IP หรือ Public IP');
@@ -238,6 +255,7 @@ bind('discover', async () => {
     return;
   $('fingerprint').value = result.fingerprint;
   $('trust').checked = false;
+  syncCredentials();
   show({ fingerprint: result.fingerprint, answered_from: result.address });
 });
 
@@ -309,6 +327,36 @@ function renderMetrics(m) {
     })
   );
 }
+// Release picker: newest first from the Panel's cached upstream list. If the Panel cannot reach
+// the platform API, the picker turns into a text box so a release can still be typed.
+let versionSeq = 0;
+async function loadVersions() {
+  if (!$('version')) return;
+  const seq = ++versionSeq;
+  let list;
+  try {
+    list = (await api('versions?platform=' + v('platform'))).versions;
+  } catch {
+    if (seq !== versionSeq || $('version').tagName === 'INPUT') return;
+    const input = document.createElement('input');
+    input.id = 'version';
+    input.placeholder = 'โหลดรายการไม่ได้ พิมพ์เอง เช่น 1.21.11';
+    $('version').replaceWith(input);
+    return;
+  }
+  if (seq !== versionSeq) return;
+  let picker = $('version');
+  if (picker.tagName !== 'SELECT') {
+    picker = document.createElement('select');
+    picker.id = 'version';
+    $('version').replaceWith(picker);
+  }
+  const keep = picker.value;
+  picker.replaceChildren(...list.map((r, i) => new Option(i ? r : r + ' (ล่าสุด)', r)));
+  if (list.includes(keep)) picker.value = keep;
+}
+$('platform')?.addEventListener('change', loadVersions);
+loadVersions();
 async function displayMetrics() {
   const id = v('host');
   const result = await job('metrics', {}, true);
@@ -318,24 +366,88 @@ bind('metrics', displayMetrics);
 bind('hostServers', () => job('servers', {}, true));
 bind('deploy', async () => {
   if (!$('eula').checked) throw Error('ต้องยอมรับ EULA');
-  if (await Panel.ask('ติดตั้ง Minecraft บน ' + v('host') + '?'))
-    return job('deploy', {
-      server: v('serverID'),
-      platform: v('platform'),
-      version: v('version'),
-      ram_mb: Number(v('ram')),
-      port: Number(v('gamePort')),
-      eula: true
-    });
+  if (!(await Panel.ask('ติดตั้ง Minecraft บน ' + v('host') + '?'))) return;
+  const sid = v('serverID');
+  await job(
+    'deploy',
+    { server: sid, platform: v('platform'), version: v('version'), ram_mb: Number(v('ram')), port: Number(v('gamePort')), eula: true },
+    true
+  );
+  await loadServers(true, sid);
 });
 document.querySelectorAll('[data-verb]').forEach(
   (b) =>
     (b.onclick = run(async () => {
       const verb = b.dataset.verb;
-      if (!['logs', 'status'].includes(verb) && !await Panel.ask(verb + ' ' + v('service') + '?')) return;
-      return job('service', { service: v('service'), verb, confirm: v('service') }, true);
+      if (!['logs', 'status'].includes(verb) && !(await Panel.ask(verb + ' ' + v('service') + '?'))) return;
+      const result = await job('service', { service: v('service'), verb, confirm: v('service') }, true);
+      if (!['logs', 'status'].includes(verb)) await loadServers(true);
+      return result;
     }))
 );
+// Installed servers: shown from the Panel's last reading (GET /status), refreshed from the VM
+// with a read-only "servers" job when older than a minute or on request.
+const serverUnit = (sid) => 'mcm-' + sid + '.service';
+function pickServer(sid) {
+  $('service').value = serverUnit(sid);
+  for (const tr of $('serverRows').children) tr.setAttribute('aria-selected', String(tr.dataset.server === sid));
+}
+function renderServers(st) {
+  const list = st?.servers || [];
+  $('serverRows').replaceChildren(
+    ...list.map((sv) => {
+      const tr = document.createElement('tr'),
+        pick = document.createElement('button');
+      tr.dataset.server = sv.server;
+      for (const text of [sv.server, sv.platform + ' ' + sv.version, sv.port, sv.ram_mb + ' MiB']) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.append(td);
+      }
+      const state = document.createElement('td');
+      state.className = 'server-state';
+      state.dataset.active = String(sv.active);
+      state.textContent = sv.active ? 'รันอยู่' : 'หยุดอยู่';
+      pick.type = 'button';
+      pick.textContent = 'เลือก';
+      pick.onclick = () => pickServer(sv.server);
+      const td = document.createElement('td');
+      td.append(pick);
+      tr.append(state, td);
+      return tr;
+    })
+  );
+  $('serversEmpty').hidden = !st?.servers_seen || list.length > 0;
+  $('serversSeen').textContent = st?.servers_seen ? 'อ่านจาก VM ' + new Date(st.servers_seen).toLocaleTimeString() : '';
+  // Point the controls at an installed server unless one is already chosen.
+  if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
+  else if (list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(v('service').slice(4, -8));
+}
+let serversSeq = 0;
+async function loadServers(refresh = false, select) {
+  if (!$('serverRows') || !v('host')) return;
+  const seq = ++serversSeq,
+    host = v('host'),
+    current = async () => (await api('status')).find((s) => s.host.id === host);
+  let st = await current();
+  if (seq !== serversSeq) return;
+  renderServers(st);
+  if (!refresh && st?.servers_seen && Date.now() - new Date(st.servers_seen) < 60e3) return;
+  $('serversSeen').textContent = 'กำลังอ่านรายการจาก VM…';
+  const j = await api('jobs', 'POST', { host, action: 'servers', input: {} });
+  for (let i = 0; i < 300; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const s = await api('jobs/' + j.id);
+    if (['failed', 'interrupted'].includes(s.status)) throw Error(s.error);
+    if (s.status === 'succeeded') break;
+  }
+  if (seq !== serversSeq) return;
+  st = await current();
+  renderServers(st);
+  if (select && st?.servers?.some((sv) => sv.server === select)) pickServer(select);
+}
+bind('refreshServers', () => loadServers(true));
+$('serverRows') && $('host').addEventListener('change', run(() => loadServers()));
 bind('listFiles', () => job('files', { path: v('path') }, true));
 bind('readFile', async () => {
   const target = v('host') + ':' + v('path');
@@ -430,6 +542,7 @@ bind('refreshJobs', jobs);
 $('jobStatus')?.addEventListener('change', run(jobs));
 run(async () => {
   await hosts();
+  await loadServers();
   if ($('jobRows')) {
     await jobs();
     setInterval(() => jobs().catch(() => {}), 5000);

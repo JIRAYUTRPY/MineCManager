@@ -50,10 +50,15 @@ window.Panel = (() => {
     $('message').textContent = text;
     $('message').dataset.error = 'false';
   };
+  // The output box may be folded (account setting); a badge tells that it has new content.
   const show = (data) => {
-    if ($('output'))
-      $('output').textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+    if (!$('output')) return;
+    $('output').textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+    $('outputNew').hidden = $('output').parentElement.open;
   };
+  $('output')?.parentElement.addEventListener('toggle', (e) => {
+    if (e.target.open) $('outputNew').hidden = true;
+  });
   const run = (fn) => async (event) => {
     event?.preventDefault();
     if (event) message('');
@@ -90,6 +95,10 @@ window.Panel = (() => {
         throw Error('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง หรือบัญชีถูกปิด');
       if (path === '/v1/auth/bootstrap' && response.status === 403)
         throw Error('Admin key ไม่ถูกต้องหรือหมดสิทธิ์');
+      if (path === '/v1/auth/reset' && response.status === 403)
+        throw Error('Admin key ไม่ถูกต้อง หรือไม่มีชื่อผู้ใช้นี้');
+      if (path === '/v1/auth/reset' && response.status === 400)
+        throw Error('ชื่อผู้ใช้ไม่ถูกต้อง หรือรหัสผ่านสั้นกว่า 12 ตัวอักษร');
       throw Error(response.status + ' · ' + raw.trim());
     }
     try {
@@ -151,7 +160,9 @@ window.Panel = (() => {
       button.disabled = true;
       try {
         const input = { username: value('username'), password: $('password').value };
-        const setup = page === 'setup';
+        const setup = page === 'setup',
+          reset = page === 'reset-password';
+        if (reset) await api('/v1/auth/reset', 'POST', { ...input, admin_key: $('bootstrapKey').value });
         if (setup) input.admin_key = $('bootstrapKey').value;
         await api('/v1/auth/' + (setup ? 'bootstrap' : 'login'), 'POST', input);
         location.replace(document.body.dataset.next || '/');

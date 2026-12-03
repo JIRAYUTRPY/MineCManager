@@ -109,6 +109,29 @@ def resolve(platform, version):
     else: raise ValueError('unsupported platform')
     return url, checksum, algorithm, java, build
 
+def service_action(q):
+    service=q['service'];verb=q['verb']
+    if not re.fullmatch(r'[a-zA-Z0-9@_.-]+\.service',service) or service.startswith('-'):raise ValueError('invalid service name')
+    if verb not in ('start','stop','restart','status','logs'):raise ValueError('invalid service action')
+    if verb=='logs':return {'output':run('journalctl','-u',service,'-n','200','--no-pager',timeout=30)}
+    if verb=='status':return {'output':run('systemctl','show',service,'--property=ActiveState,SubState,MainPID,LoadState',timeout=30)}
+    if q.get('confirm')!=service:raise ValueError('confirm service name')
+    # systemctl exits 5 for a unit that does not exist; say so instead of a bare exit code.
+    load=run('systemctl','show',service,'--property=LoadState',timeout=30).strip().removeprefix('LoadState=')
+    if load!='loaded':raise ValueError(service+' is not installed on this VM (LoadState='+(load or 'unknown')+'); deploy the server first or check the service name')
+    managed=re.fullmatch(r'mcm-([a-z][a-z0-9-]{0,31})\.service',service)
+    # Paper crashes and hangs until the stop timeout when told to stop before it is Done.
+    if managed and verb in ('stop','restart') and still_starting(service):
+        raise ValueError(service+' is still starting; wait until Minecraft logs Done, then try again')
+    if managed and verb=='start' and run_done(service):
+        log(service+' ทำงานอยู่แล้วและพร้อมใช้งาน');return {'output':'already running'}
+    output=run('systemctl',verb,service,live=True)
+    if managed and verb in ('start','restart'):
+        ready=follow_journal(managed.group(1))
+        log('Minecraft พร้อมใช้งาน' if ready else 'ยังไม่พบข้อความ Done; ตรวจ logs ของ service ต่อ')
+        return {'output':output,'ready':ready}
+    return {'output':output}
+
 def metrics():
     mem = {x.split(':')[0]: int(x.split()[1])*1024 for x in pathlib.Path('/proc/meminfo').read_text().splitlines()}
     disk = shutil.disk_usage('/')
@@ -117,10 +140,39 @@ def metrics():
     a, idle = cpu(); time.sleep(.2); b, idle2 = cpu()
     return dict(os=pathlib.Path('/etc/os-release').read_text(), cpu_count=os.cpu_count(), cpu_percent=round(100*(1-(idle2-idle)/max(1,b-a)),1), ram_total=mem['MemTotal'], ram_available=mem['MemAvailable'], disk_total=disk.total, disk_free=disk.free, uptime_seconds=float(pathlib.Path('/proc/uptime').read_text().split()[0]))
 
+def server_list():
+    """Managed servers recorded at deploy, sorted by ID, with whether each unit is active now."""
+    d=STATE/'servers'
+    return [json.loads(p.read_text())|{'active':active(p.stem)} for p in sorted(d.glob('*.json'))] if d.is_dir() else []
+
+DONE=re.compile(r'Done \([0-9.,]+s\)!')
+STARTING_GRACE=300  # a run that has not logged Done after this long is treated as stuck, not starting
+
+def unit_show(u, prop):
+    return subprocess.run(['systemctl','show','--property='+prop,'--value',u],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=30).stdout.decode(errors='replace').strip()
+
+def run_done(u):
+    """True while the unit is active and its current run has logged Minecraft's Done line."""
+    # A stopped unit keeps its last InvocationID, whose journal still holds the old Done line.
+    if unit_show(u,'ActiveState')!='active': return False
+    inv=unit_show(u,'InvocationID')
+    if not inv: return False
+    out=subprocess.run(['journalctl','_SYSTEMD_INVOCATION_ID='+inv,'-o','cat','--no-pager','--grep',DONE.pattern],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60).stdout
+    return bool(DONE.search(out.decode(errors='replace')))
+
+def still_starting(u):
+    """An active Minecraft unit that has not reached Done within STARTING_GRACE seconds of starting."""
+    if unit_show(u,'ActiveState')!='active' or run_done(u): return False
+    since=int(unit_show(u,'ActiveEnterTimestampMonotonic') or 0)/1e6
+    return since>0 and time.monotonic()-since<STARTING_GRACE
+
 def follow_journal(sid, timeout=300):
-    """Stream the new service journal until Minecraft reports Done, the unit fails, or timeout."""
+    """Stream the current run's journal until Minecraft reports Done, the unit fails, or timeout."""
     log('รอ Minecraft เริ่มทำงาน (แสดง journal สูงสุด '+str(timeout)+' วินาที)')
-    p=subprocess.Popen(['journalctl','-u',unit(sid),'-f','-n','50','-o','cat','--no-pager'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+    # Follow only this run (invocation), so a Done line from an earlier run never counts.
+    inv=unit_show(unit(sid),'InvocationID')
+    scope=['_SYSTEMD_INVOCATION_ID='+inv,'-n','all'] if inv else ['-u',unit(sid),'-n','50']
+    p=subprocess.Popen(['journalctl',*scope,'-f','-o','cat','--no-pager'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
     selector=selectors.DefaultSelector();selector.register(p.stdout,selectors.EVENT_READ)
     deadline=time.monotonic()+timeout;pending=b'';checked=time.monotonic()
     try:
@@ -132,7 +184,7 @@ def follow_journal(sid, timeout=300):
                 for line in lines:
                     text=line.decode(errors='replace')
                     if text.strip(): log('['+sid+'] '+text)
-                    if re.search(r'Done \([0-9.,]+s\)!',text): return True
+                    if DONE.search(text): return True
             if time.monotonic()-checked>5:
                 checked=time.monotonic()
                 if subprocess.run(['systemctl','is-failed','--quiet',unit(sid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
@@ -308,13 +360,14 @@ def main(q):
     if os.geteuid()!=0: raise ValueError('root or sudo access required')
     log('โปรแกรมควบคุมทำงานบน '+socket.gethostname()+' · action '+str(q.get('action')))
     if q['action'] == 'metrics':
-        return metrics()
+        # Read-only, so no control lock: the dashboard gets usage and installed servers in one call.
+        return metrics()|{'servers':server_list()}
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     with open(STATE/'control.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         for d in ('servers','file-history','backups'): (STATE/d).mkdir(mode=0o700,exist_ok=True)
         action=q['action']
-        if action=='servers':return {'servers':[json.loads(p.read_text())|{'active':active(p.stem)} for p in (STATE/'servers').glob('*.json')]}
+        if action=='servers':return {'servers':server_list()}
         if action=='deploy':return deploy(q)
         if action in ('files','read','write'):return file_action(q)
         if action=='backup':return backup(q)
@@ -322,14 +375,7 @@ def main(q):
         if action=='r2-restore':return import_r2(q)
         if action=='backups':
             sid=ident(q['server']);return {'backups':[{'name':p.name,'bytes':p.stat().st_size} for p in (STATE/'backups'/sid).glob('*.tar.gz')]}
-        if action=='service':
-            service=q['service'];verb=q['verb']
-            if not re.fullmatch(r'[a-zA-Z0-9@_.-]+\.service',service) or service.startswith('-'):raise ValueError('invalid service name')
-            if verb not in ('start','stop','restart','status','logs'):raise ValueError('invalid service action')
-            if verb=='logs':return {'output':run('journalctl','-u',service,'-n','200','--no-pager',timeout=30)}
-            if verb=='status':return {'output':run('systemctl','show',service,'--property=ActiveState,SubState,MainPID,LoadState',timeout=30)}
-            if q.get('confirm')!=service:raise ValueError('confirm service name')
-            log('systemctl '+verb+' '+service);return {'output':run('systemctl',verb,service)}
+        if action=='service':return service_action(q)
         if action=='command':
             command=q.get('command','')
             if not command or len(command)>8192 or q.get('confirm')!='ROOT':raise ValueError('explicit ROOT confirmation required')

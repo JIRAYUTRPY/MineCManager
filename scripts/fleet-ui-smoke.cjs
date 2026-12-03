@@ -65,24 +65,42 @@ const { chromium } = require('playwright');
     if (approvals !== 1 || (await page.locator('#applyRelease').isEnabled()))
       throw Error('Duplicate or stale release approval');
     await page.goto(base + '/fleet');
-    await page.locator('#hosts summary').click();
+    await page.locator('#hosts > details > summary').click();
     await page.locator('#hostID').fill('game');
     await page.locator('#privateIP').fill('192.0.2.1');
     await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
     await page.locator('#trust').check();
     await page.locator('#password').fill('secret-password');
+    await page.locator('#hostMenu summary').click();
     await page.locator('#addHost').click();
     await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('4 cores'));
-    await page.waitForFunction(() => document.querySelector('#jobConsole pre').textContent.includes('สำเร็จ: game'));
+    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('สำเร็จ: game'));
     if ((await page.locator('#jobConsole pre').innerText()).includes('secret-password')) throw Error('Console leaked password');
     if (await page.locator('#password').inputValue()) throw Error('SSH password not cleared');
+    // Dashboard: a never-checked VM is checked on open and its card turns online with metrics.
+    await page.goto(base + '/');
+    await page.waitForFunction(() => document.querySelector('.vm-card[data-state="online"]')?.textContent.includes('4 cores'));
+    if ((await page.locator('#vmSummary').innerText()) !== 'ออนไลน์ 1 / 1') throw Error('Dashboard summary wrong');
+    if (await page.locator('main a.feature').count()) throw Error('Dashboard still lists menu links');
     await page.goto(base + '/fleet/minecraft');
     await page.locator('#host').selectOption('game');
-    await page.locator('#version').fill('1.21.11');
+    await page.waitForFunction(() => document.querySelector('#version option')?.textContent === '26.1.2 (ล่าสุด)');
+    await page.locator('#version').selectOption('1.21.11');
     await page.locator('#eula').check();
+    if (!(await page.locator('#serversEmpty').isVisible())) throw Error('Empty server list not explained');
     await page.locator('#deploy').click();
-    await page.waitForFunction(() => document.querySelector('#output').textContent.includes('deploy'));
-    await page.waitForFunction(() => document.querySelector('#jobConsole pre').textContent.includes('จบงาน: succeeded'));
+    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('จบงาน: succeeded'));
+    // The installed server appears in the list and the controls point at it.
+    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
+    if ((await page.locator('#service').inputValue()) !== 'mcm-survival.service') throw Error('Installed server not selected');
+    await page.goto(base + '/');
+    await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
+    // Server status page lists Fleet-installed servers with their controls.
+    await page.goto(base + '/nodes');
+    await page.waitForFunction(() => document.querySelector('#fleetServerRows')?.textContent.includes('gamesurvivalpaper 1.21.11'));
+    if (await page.locator('#fleetServerRows button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
+    await page.locator('#fleetServerRows button', { hasText: 'Logs' }).click();
+    await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('ok'));
     await page.goto(base + '/fleet/jobs');
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('deploy'));
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('succeeded'));

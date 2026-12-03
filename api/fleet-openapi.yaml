@@ -123,6 +123,27 @@ paths:
       responses:
         '200': {description: Removed}
         '409': {description: Host has queued or running jobs}
+  /status:
+    get:
+      summary: Per-host status from the latest metrics jobs, without contacting the hosts
+      description: >-
+        state is online or offline from the newest finished metrics job, checking while one is queued or
+        running, unknown when none is retained. metrics and seen are the latest successful reading.
+        Secrets are omitted. Queue a metrics job to refresh.
+      responses:
+        '200': {description: 'Array of {host, state, checked, error, metrics, seen, pending} sorted by host ID'}
+  /versions:
+    get:
+      summary: Supported Minecraft releases of a platform, newest first, for the deploy form
+      description: >-
+        Fetched by the Panel from the platform's public API and cached for an hour. Only plain releases from
+        1.18 (Java 17+) are listed; the VM still resolves and verifies the chosen release at deploy.
+      parameters:
+        - {name: platform, in: query, required: true, schema: {type: string, enum: [paper, purpur, fabric, vanilla]}}
+      responses:
+        '200': {description: '{platform, versions}'}
+        '400': {description: Unsupported platform}
+        '502': {description: Platform API unreachable or unreadable}
   /jobs:
     get:
       summary: Latest 100 jobs, newest first; input omitted

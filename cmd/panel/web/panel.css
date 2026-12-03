@@ -155,8 +155,7 @@ summary {
   cursor: pointer;
 }
 .row,
-.grid,
-.cards {
+.grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
   gap: 10px;
@@ -164,16 +163,6 @@ summary {
 .row {
   display: flex;
   flex-wrap: wrap;
-}
-.feature {
-  display: flex;
-  justify-content: space-between;
-  border-top: 1px solid #34403f;
-  padding: 10px 0;
-  text-decoration: none;
-}
-.feature span {
-  color: #91aba7;
 }
 .auth {
   margin: 9vh auto;
@@ -390,4 +379,195 @@ main > .console:not([hidden]) pre {
 }
 #modal [hidden] {
   display: none;
+}
+/* Output box: folded or open by the account setting. */
+details.output {
+  padding: 16px 20px;
+  background: #1b2124;
+  border: 1px solid #343e41;
+  border-radius: 10px;
+  margin: 0 0 16px;
+}
+details.output summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+details.output summary h2 {
+  margin: 0;
+  font-size: 17px;
+}
+details.output pre {
+  margin: 12px 0 0;
+}
+#outputNew {
+  color: #a3e8d7;
+}
+/* Dropdown of host actions. */
+.menu {
+  position: relative;
+  display: inline-block;
+  margin: 8px 0;
+}
+.menu summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: #abe7d5;
+  color: #102b23;
+  font-weight: 650;
+}
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+.menu summary::after {
+  content: ' ▾';
+}
+.menu[open] summary::after {
+  content: ' ▴';
+}
+.menu [role='menu'] {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: #1f272a;
+  border: 1px solid #4a585b;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+.menu [role='menu'] button {
+  margin: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  white-space: nowrap;
+}
+.menu [role='menu'] button:hover,
+.menu [role='menu'] button:focus-visible {
+  background: #293d39;
+}
+/* Dashboard: one card per VM, from the latest metrics checks. */
+.vm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+.vm-head h2 {
+  margin: 0;
+  flex: 1;
+}
+.vm-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 12px;
+}
+.vm-card {
+  padding: 14px 16px;
+  border: 1px solid #343e41;
+  border-left: 4px solid #58666a;
+  border-radius: 8px;
+  background: #151a1c;
+}
+.vm-card[data-state='online'] {
+  border-left-color: #8fe39a;
+}
+.vm-card[data-state='offline'] {
+  border-left-color: #ffb27a;
+}
+.vm-card[data-state='checking'] {
+  border-left-color: #a3e8d7;
+}
+.vm-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.vm-card h3 {
+  margin: 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.vm-state {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.vm-card[data-state='online'] .vm-state {
+  color: #8fe39a;
+}
+.vm-card[data-state='offline'] .vm-state {
+  color: #ffc49a;
+}
+.vm-card[data-state='checking'] .vm-state {
+  color: #a3e8d7;
+}
+.vm-card dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 12px 0 8px;
+  font-size: 14px;
+}
+.vm-card dt {
+  color: #a7b6b6;
+}
+.vm-card dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vm-card meter {
+  flex: 1;
+  min-width: 60px;
+  height: 8px;
+}
+.vm-card p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #a7b6b6;
+  overflow-wrap: anywhere;
+}
+.vm-card p.vm-error {
+  color: #ffc49a;
+}
+/* Installed Minecraft servers. */
+#serverRows tr[aria-selected='true'] td {
+  background: #1f2e2b;
+}
+.server-state[data-active='true'] {
+  color: #8fe39a;
+}
+.server-state[data-active='false'] {
+  color: #ffc49a;
+}
+.vm-servers {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.vm-servers li::before {
+  content: '● ';
+  color: #ffc49a;
+}
+.vm-servers li[data-active='true']::before {
+  color: #8fe39a;
+}
+.server-actions {
+  white-space: nowrap;
+}
+.server-actions button {
+  margin: 2px 4px 2px 0;
+  padding: 4px 9px;
 }

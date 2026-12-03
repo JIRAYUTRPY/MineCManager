@@ -37,7 +37,7 @@ async function acceptance(page, dir, server) {
 
   await authenticate(page, base, owner, token);
   await page.goto(base + '/fleet');
-  await page.locator('#hosts summary').click();
+  await page.locator('#hosts > details > summary').click();
   await page.locator('#hostID').fill(host);
   // sshd listens only on 127.0.0.1: the private IP is refused, so the Panel must fall back to public.
   await page.locator('#privateIP').fill('127.0.0.2');
@@ -48,6 +48,7 @@ async function acceptance(page, dir, server) {
   await page.waitForFunction(fp => document.querySelector('#fingerprint').value === fp, fingerprint);
   await page.locator('#trust').check();
   await page.locator('#privateKey').fill(read('unregistered'));
+  await page.locator('#hostMenu summary').click();
   await page.locator('#addHost').click();
   await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('SSH authentication'));
   await page.locator('#modal [value="ok"]').click();
@@ -57,6 +58,7 @@ async function acceptance(page, dir, server) {
   await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
   assert.equal(await page.locator('#trust').isChecked(), false);
   await page.locator('#trust').check();
+  await page.locator('#hostMenu summary').click();
   await page.locator('#testHost').click();
   await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('fingerprint mismatch'));
   await page.locator('#modal [value="ok"]').click();
@@ -64,9 +66,11 @@ async function acceptance(page, dir, server) {
 
   await page.locator('#fingerprint').fill(fingerprint);
   await page.locator('#trust').check();
+  await page.locator('#hostMenu summary').click();
   await page.locator('#testHost').click();
   await page.waitForFunction(() => document.querySelector('#output').textContent.includes('ram_total'));
   assert.deepEqual(await fleet('GET', 'hosts'), []);
+  await page.locator('#hostMenu summary').click();
   await page.locator('#addHost').click();
   await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('GiB'));
   assert.equal(await page.locator('#privateKey').inputValue(), '');

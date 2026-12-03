@@ -38,7 +38,7 @@ var pages = []panelPage{
 	{"keys", "/admin/keys", "API keys", "ผู้ดูแล", "admin:keys", ""},
 	{"registrations", "/admin/nodes", "ทะเบียน Agent", "ผู้ดูแล", "admin:nodes", ""},
 	{"audit", "/admin/audit", "บันทึก Audit", "ผู้ดูแล", "audit:read", ""},
-	{"account", "/account", "บัญชีของฉัน", "บัญชี", "", ""},
+	{"account", "/account", "บัญชีของฉัน", "บัญชี", "", "showOutput"},
 }
 
 func pageByID(id string) *panelPage {
@@ -92,6 +92,10 @@ func (p panelPage) validPreferences(values map[string]string) bool {
 			if !slices.Contains([]string{"paper", "purpur", "fabric", "vanilla"}, v) {
 				return false
 			}
+		case "showOutput":
+			if v != "on" && v != "off" {
+				return false
+			}
 		case "dnsType":
 			if !slices.Contains([]string{"A", "AAAA", "CNAME", "SRV"}, v) {
 				return false
@@ -128,6 +132,7 @@ type screen struct {
 	Body        template.HTML
 	Next        string
 	Preferences map[string]string
+	Settings    map[string]string // the account page preferences, which apply to every page
 }
 
 func (s *server) ui(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +147,7 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	path := r.URL.Path
 	if name, ok := strings.CutPrefix(path, "/assets/"); ok {
-		if strings.Contains(name, "/") || !slices.Contains([]string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js"}, name) {
+		if strings.Contains(name, "/") || !slices.Contains([]string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js", "dashboard.js", "servers.js"}, name) {
 			http.NotFound(w, r)
 			return
 		}
@@ -160,7 +165,7 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := pageByPath(path)
-	public := path == "/login" || path == "/setup"
+	public := path == "/login" || path == "/setup" || path == "/reset-password"
 	if page == nil && !public {
 		http.NotFound(w, r)
 		return
@@ -188,6 +193,9 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 		if !done {
 			entry, title = "/setup", "สร้างบัญชีผู้ดูแลคนแรก"
 		}
+		if done && path == "/reset-password" {
+			entry, title = path, "รีเซ็ตรหัสผ่านด้วย admin key"
+		}
 		if !public {
 			view.Next = page.Path
 		}
@@ -206,7 +214,9 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		view.Page = *page
-		view.Preferences, err = s.accounts.Preferences(r.Context(), u.Name, page.ID)
+		if view.Settings, err = s.accounts.Preferences(r.Context(), u.Name, "account"); err == nil {
+			view.Preferences, err = s.accounts.Preferences(r.Context(), u.Name, page.ID)
+		}
 		if err != nil {
 			http.Error(w, "page preferences unavailable", 503)
 			return
