@@ -1,4 +1,4 @@
-package main
+package agentapi
 
 import (
 	"bytes"
@@ -22,7 +22,10 @@ func (a agent) paper(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	token := os.Getenv("MCM_PAPER_TOKEN")
+	token := a.paperToken
+	if token == "" {
+		token = os.Getenv("MCM_PAPER_TOKEN")
+	}
 	if len(token) < 32 {
 		http.Error(w, "Paper bridge not configured", 503)
 		return
