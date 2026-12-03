@@ -3,69 +3,7 @@ const { $, value: v, bind, run, show } = Panel;
 const api = (path, method, body) => Panel.api('/v1/fleet/' + path, method, body);
 let fileHash = '',
   fileTarget = '';
-// Live console (Jenkins-style progressive text): polls /v1/fleet/logs/<id>?since=N.
-let consoleSeq = 0;
-const statusText = {
-  queued: 'รอคิว',
-  waiting: 'รอเริ่ม',
-  running: 'กำลังทำงาน',
-  succeeded: 'สำเร็จ',
-  failed: 'ล้มเหลว',
-  interrupted: 'ถูกขัดจังหวะ'
-};
-function consoleBox() {
-  let box = $('jobConsole');
-  if (!box) {
-    box = document.createElement('section');
-    box.id = 'jobConsole';
-    box.className = 'console';
-    box.innerHTML =
-      '<header><h2></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button">ปิด</button></header><pre aria-live="polite"></pre>';
-    box.querySelector('button').onclick = () => {
-      consoleSeq++;
-      box.hidden = true;
-    };
-    const anchor = document.querySelector('main > .output');
-    anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
-  }
-  box.hidden = false;
-  return box;
-}
-async function follow(id, title, settled) {
-  const seq = ++consoleSeq,
-    box = consoleBox(),
-    pre = box.querySelector('pre'),
-    state = box.querySelector('.state'),
-    auto = box.querySelector('input');
-  box.querySelector('h2').textContent = title;
-  pre.replaceChildren();
-  let since = 0,
-    finished = false,
-    extra = 0;
-  settled?.finally(() => (finished = true));
-  while (seq === consoleSeq) {
-    let r;
-    try {
-      r = await api('logs/' + id + '?since=' + since);
-    } catch (e) {
-      state.textContent = 'อ่าน log ไม่ได้: ' + e.message;
-      return;
-    }
-    if (seq !== consoleSeq) return;
-    if (r.lines.length) {
-      if (r.lines[0].n > since) pre.append('… ข้าม ' + (r.lines[0].n - since) + ' บรรทัดเก่า …\n');
-      pre.append(
-        r.lines.map((l) => '[' + new Date(l.t).toLocaleTimeString() + '] ' + l.text).join('\n') + '\n'
-      );
-      if (auto.checked) pre.scrollTop = pre.scrollHeight;
-    }
-    since = r.next;
-    state.textContent = statusText[r.status] || r.status;
-    state.dataset.status = r.status;
-    if (r.done || (finished && extra++ > 0)) return;
-    await new Promise((res) => setTimeout(res, 1000));
-  }
-}
+const { follow, statusText } = Panel;
 async function hosts() {
   if (!$('host')) return;
   const rows = await api('hosts');
@@ -79,10 +17,11 @@ async function hosts() {
   );
   Panel.restore('host');
 }
-async function jobs() {
+// Jobs page: rows follow the live stream; the filter applies to the last list received.
+let jobList = [];
+function renderJobs() {
   if (!$('jobRows')) return;
-  const all = await api('jobs');
-  const rows = all.filter((j) => !v('jobStatus') || j.status === v('jobStatus'));
+  const rows = jobList.filter((j) => !v('jobStatus') || j.status === v('jobStatus'));
   $('jobRows').replaceChildren(
     ...rows.map((j) => {
       const tr = document.createElement('tr');
@@ -101,7 +40,7 @@ async function jobs() {
         b = document.createElement('button'),
         l = document.createElement('button');
       b.textContent = 'ดู';
-      b.onclick = () => show(j);
+      b.onclick = run(async () => show(await api('jobs/' + j.id)));
       l.textContent = 'Console';
       l.onclick = () => follow(j.id, (j.host || 'Cloudflare') + ' / ' + j.action);
       td.append(b, ' ', l);
@@ -110,25 +49,21 @@ async function jobs() {
     })
   );
 }
+async function jobs() {
+  if (!$('jobRows')) return;
+  jobList = await api('jobs');
+  renderJobs();
+}
 async function job(action, input = {}, wait = false) {
   const cloud = ['dns', 'r2-list', 'r2-download'].includes(action);
   if (!cloud && !v('host')) throw Error('เลือก VM ก่อน');
   const j = await api('jobs', 'POST', { host: cloud ? '' : v('host'), action, input });
   show(j);
   follow(j.id, (j.host || 'Cloudflare') + ' / ' + action);
-  await jobs();
   if (!wait) return j;
-  for (let i = 0; i < 600; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const s = await api('jobs/' + j.id);
-    if (s.status === 'succeeded') {
-      show(s.result);
-      await jobs();
-      return s.result;
-    }
-    if (['failed', 'interrupted'].includes(s.status)) throw Error(s.error);
-  }
-  throw Error('งานยังทำอยู่ ดูสถานะในรายการงาน');
+  const result = await Panel.waitJob(j.id);
+  show(result);
+  return result;
 }
 let shownRelease = null,
   updateTimer,
@@ -375,31 +310,33 @@ bind('deploy', async () => {
     { server: sid, platform: v('platform'), version: v('version'), ram_mb: Number(v('ram')), port: Number(v('gamePort')), eula: true },
     true
   );
-  await loadServers(true, sid);
+  pickAfterUpdate = sid;
 });
 document.querySelectorAll('[data-verb]').forEach(
   (b) =>
     (b.onclick = run(async () => {
       const verb = b.dataset.verb;
       if (!['logs', 'status'].includes(verb) && !(await Panel.ask(verb + ' ' + v('service') + '?'))) return;
-      const result = await job('service', { service: v('service'), verb, confirm: v('service') }, true);
-      if (!['logs', 'status'].includes(verb)) await loadServers(true);
-      return result;
+      return job('service', { service: v('service'), verb, confirm: v('service') }, true);
     }))
 );
-// Installed servers: shown from the Panel's last reading (GET /status), refreshed from the VM
-// with a read-only "servers" job when older than a minute or on request.
+// Live view of the selected VM: its agent, metrics and installed servers, pushed by the Panel
+// as the agent reports them. Until a VM has a connected agent, every VM action is disabled.
+let statusByHost = {},
+  pickAfterUpdate = '';
 const serverUnit = (sid) => 'mcm-' + sid + '.service';
 function pickServer(sid) {
   $('service').value = serverUnit(sid);
   for (const tr of $('serverRows').children) tr.setAttribute('aria-selected', String(tr.dataset.server === sid));
 }
 function renderServers(st) {
+  if (!$('serverRows')) return;
   const list = st?.servers || [];
   $('serverRows').replaceChildren(
     ...list.map((sv) => {
       const tr = document.createElement('tr'),
-        pick = document.createElement('button');
+        pick = document.createElement('button'),
+        logs = document.createElement('button');
       tr.dataset.server = sv.server;
       for (const text of [sv.server, sv.platform + ' ' + sv.version, sv.port, sv.ram_mb + ' MiB']) {
         const td = document.createElement('td');
@@ -409,55 +346,100 @@ function renderServers(st) {
       const state = document.createElement('td');
       state.className = 'server-state';
       state.dataset.active = String(sv.active);
-      state.textContent = sv.active ? 'รันอยู่' : 'หยุดอยู่';
-      pick.type = 'button';
+      state.textContent = sv.active ? 'รันอยู่' : sv.unit_state === 'activating' ? 'กำลังเริ่ม' : 'หยุดอยู่';
+      pick.type = logs.type = 'button';
       pick.textContent = 'เลือก';
       pick.onclick = () => pickServer(sv.server);
+      logs.textContent = 'Live log';
+      logs.className = 'ghost';
+      logs.onclick = () => Panel.tail(st.host.id, sv.server);
       const td = document.createElement('td');
-      td.append(pick);
-      tr.append(state, Panel.agentCell(st, sv, () => connectAgent(sv)), td);
+      td.append(logs, ' ', pick);
+      tr.append(state, td);
       return tr;
     })
   );
   $('serversEmpty').hidden = !st?.servers_seen || list.length > 0;
-  $('serversSeen').textContent = st?.servers_seen ? 'อ่านจาก VM ' + new Date(st.servers_seen).toLocaleTimeString() : '';
-  // Point the controls at an installed server unless one is already chosen.
-  if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
+  $('serversSeen').textContent = st?.agent?.connected ? 'สดจาก agent' : st?.servers_seen ? 'ข้อมูลเมื่อ ' + new Date(st.servers_seen).toLocaleTimeString() : '';
+  if (pickAfterUpdate && list.some((sv) => sv.server === pickAfterUpdate)) {
+    pickServer(pickAfterUpdate);
+    pickAfterUpdate = '';
+  } else if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
   else if (list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(v('service').slice(4, -8));
 }
-let serversSeq = 0;
-async function loadServers(refresh = false, select) {
-  if (!$('serverRows') || !v('host')) return;
-  const seq = ++serversSeq,
-    host = v('host'),
-    current = async () => (await api('status')).find((s) => s.host.id === host);
-  let st = await current();
-  if (seq !== serversSeq) return;
-  renderServers(st);
-  if (!refresh && st?.servers_seen && Date.now() - new Date(st.servers_seen) < 60e3) return;
-  $('serversSeen').textContent = 'กำลังอ่านรายการจาก VM…';
-  const j = await api('jobs', 'POST', { host, action: 'servers', input: {} });
-  for (let i = 0; i < 300; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const s = await api('jobs/' + j.id);
-    if (['failed', 'interrupted'].includes(s.status)) throw Error(s.error);
-    if (s.status === 'succeeded') break;
+function agentBanner() {
+  let b = $('agentBanner');
+  if (!b) {
+    b = document.createElement('div');
+    b.id = 'agentBanner';
+    b.className = 'callout warn';
+    document.querySelector('.page-head')?.after(b);
   }
-  if (seq !== serversSeq) return;
-  st = await current();
+  return b;
+}
+// Buttons that run on a VM are disabled without a connected agent (the API refuses them too).
+const ungated = '#hosts details.fold button, #agentCard button, #jobConsole button, #modal button, #refreshJobs, .vm-head button';
+function gate() {
+  const page = document.body.dataset.page;
+  if (!$('host') || ['cloud', 'jobs', 'updates'].includes(page)) return;
+  const st = statusByHost[v('host')],
+    ok = !!st?.agent?.connected,
+    banner = agentBanner();
+  banner.hidden = ok || !v('host');
+  banner.replaceChildren(
+    !st?.agent ? 'VM นี้ยังไม่มี Agent · ติดตั้ง Agent ก่อนจึงจะดูสถานะ, log และสั่งงานได้ ' : 'Agent ของ VM นี้ออฟไลน์ · งานจะทำได้เมื่อ agent ต่อกลับมา ',
+    Object.assign(document.createElement('a'), { href: '/fleet', textContent: 'ไปหน้าเครื่อง VM →' })
+  );
+  for (const b of document.querySelectorAll('main section button')) {
+    if (b.matches(ungated)) continue;
+    if (!ok) {
+      if (!b.disabled) b.dataset.gated = '1';
+      b.disabled = true;
+      b.title = 'ติดตั้ง / เชื่อม Agent ก่อน';
+    } else if (b.dataset.gated) {
+      delete b.dataset.gated;
+      b.disabled = false;
+      b.title = '';
+    }
+  }
+}
+function renderAgentCard(st) {
+  const card = $('agentCard');
+  if (!card) return;
+  const a = st?.agent,
+    state = $('agentState');
+  state.className = 'status-badge';
+  state.dataset.status = a?.connected ? 'succeeded' : a ? 'failed' : 'queued';
+  state.textContent = a?.connected ? 'ออนไลน์' : a ? 'ออฟไลน์' : 'ยังไม่ติดตั้ง';
+  $('agentInfo').textContent = a?.connected
+    ? 'mcm-vm-agent ' + a.version + ' · ' + a.arch + ' · ต่อเมื่อ ' + new Date(a.connected_at).toLocaleTimeString() + (a.bridge ? ' · Paper bridge' : '')
+    : a
+      ? 'ติดตั้งเมื่อ ' + new Date(a.installed).toLocaleString() + ' · กำลังรอ agent ต่อกลับมา'
+      : 'ติดตั้งผ่าน SSH ครั้งเดียว จากนั้นทุกอย่างทำผ่าน agent (root) ที่ต่อออกมาหา Panel แบบ realtime';
+  $('installAgent').textContent = a ? 'ติดตั้ง Agent ใหม่ / อัปเดต' : 'ติดตั้ง Agent';
+  if (a?.connected && st.metrics) renderMetrics(st.metrics);
+  else $('metricsView')?.replaceChildren();
+}
+function renderLive() {
+  if (!$('host')) return;
+  const st = statusByHost[v('host')];
+  renderAgentCard(st);
   renderServers(st);
-  if (select && st?.servers?.some((sv) => sv.server === select)) pickServer(select);
+  gate();
 }
-// Agent for a Fleet server: the Panel installs mcm-agent over SSH and registers the node.
-async function connectAgent(sv) {
+if ($('host') && !['cloud', 'jobs', 'updates'].includes(document.body.dataset.page))
+  Panel.live('status', (list) => {
+    statusByHost = Object.fromEntries(list.map((s) => [s.host.id, s]));
+    renderLive();
+  });
+$('host')?.addEventListener('change', renderLive);
+bind('installAgent', async () => {
   const host = v('host');
-  if (!(await Panel.ask('ติดตั้ง Agent ให้ ' + sv.server + ' บน ' + host + '? Panel จะติดตั้ง mcm-agent ผ่าน SSH (ฟังเฉพาะ 127.0.0.1) แล้วลงทะเบียน node ' + host + '-' + sv.server))) return;
-  const restart = Panel.bridgeFits(sv) && sv.active && (await Panel.ask('รีสตาร์ต ' + sv.server + ' หลังติดตั้งเพื่อโหลด Paper bridge (ใช้กับหน้าผู้เล่นและ inventory)? ผู้เล่นจะหลุดชั่วคราว'));
-  await job('agent-install', { server: sv.server, restart }, true);
-  await loadServers(true);
-}
-bind('refreshServers', () => loadServers(true));
-$('serverRows') && $('host').addEventListener('change', run(() => loadServers()));
+  if (!host) throw Error('เลือก VM ก่อน');
+  if (!(await Panel.ask('ติดตั้ง mcm-vm-agent บน ' + host + '? agent รันเป็น root และทำงานแทน SSH ทุกอย่าง (Panel = root ของ VM นี้) ส่วน Paper bridge จะมีผลเมื่อรีสตาร์ต server'))) return;
+  await job('vm-agent-install', {}, true);
+});
+bind('refreshServers', () => renderLive());
 bind('listFiles', () => job('files', { path: v('path') }, true));
 bind('readFile', async () => {
   const target = v('host') + ':' + v('path');
@@ -549,13 +531,15 @@ bind('r2Restore', async () => {
     return job('r2-restore', { server: sid, key: v('r2Key'), sha256: v('r2SHA'), confirm: sid });
 });
 bind('refreshJobs', jobs);
-$('jobStatus')?.addEventListener('change', run(jobs));
+$('jobStatus')?.addEventListener('change', renderJobs);
+if ($('jobRows'))
+  Panel.live('jobs', (list) => {
+    jobList = list;
+    renderJobs();
+  });
 run(async () => {
   await hosts();
-  await loadServers();
-  if ($('jobRows')) {
-    await jobs();
-    setInterval(() => jobs().catch(() => {}), 5000);
-  }
+  renderLive();
+  if ($('jobRows')) await jobs();
   if ($('updateTarget')) await loadReleaseTargets();
 })();

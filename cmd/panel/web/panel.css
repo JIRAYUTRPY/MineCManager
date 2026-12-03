@@ -901,6 +901,9 @@ details.output summary h2 {
 .vm-card[data-state='offline']::before {
   background: var(--warn);
 }
+.vm-card[data-state='noagent']::before {
+  background: var(--text-3);
+}
 .vm-card[data-state='checking']::before {
   background: var(--accent);
 }

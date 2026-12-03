@@ -131,7 +131,7 @@ paths:
         running, unknown when none is retained. metrics and seen are the latest successful reading.
         Secrets are omitted. Queue a metrics job to refresh.
       responses:
-        '200': {description: 'Array of {host, state, checked, error, metrics, seen, pending, servers, servers_seen, agent:{node, server, bridge, installed}} sorted by host ID; never secrets'}
+        '200': {description: 'Array of {host, state (online|offline|noagent|checking|unknown), checked, error, metrics, seen, pending, servers, servers_seen, agent:{connected, version, arch, connected_at, bridge, installed}} sorted by host ID; live from the agent when connected; never secrets'}
   /versions:
     get:
       summary: Supported Minecraft releases of a platform, newest first, for the deploy form
@@ -144,6 +144,28 @@ paths:
         '200': {description: '{platform, versions}'}
         '400': {description: Unsupported platform}
         '502': {description: Platform API unreachable or unreadable}
+  /events:
+    get:
+      summary: Server-sent events with live Fleet state
+      description: 'event "status" carries the /status array, and event "jobs" the recent jobs without results. Both are sent on connect and again whenever they change.'
+      responses:
+        '200': {description: text/event-stream}
+  /tail:
+    get:
+      summary: Live journal of one Minecraft server through its VM agent (server-sent events)
+      parameters:
+        - {name: host, in: query, required: true, schema: {type: string}}
+        - {name: server, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 'text/event-stream: "line" events, then "end"'}
+        '409': {description: The VM agent is not connected}
+  /logs/{id}/stream:
+    get:
+      summary: Job console as server-sent events ("lines" batches until done)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: text/event-stream}
   /jobs:
     get:
       summary: Latest 100 jobs, newest first; input omitted
@@ -167,7 +189,7 @@ paths:
         - backups: {server}
         - restore: {server, backup:filename, confirm:server-id}
         - r2-restore: {server, key:object-key, sha256:original-hash, confirm:server-id}
-        - agent-install: {server, restart?:bool} installs mcm-agent (127.0.0.1:9081, mTLS) for that Fleet server and registers node <host>-<server>; one agent per VM. Binary, certificates and token are added by the Panel at dispatch and never stored in the job. The Paper bridge is installed for Paper 1.21.x; restart:true restarts the server to load it
+        - vm-agent-install: {} installs mcm-vm-agent (root) over SSH; it dials back to the Panel, then every other job runs through it. Binary, certificates and token are added at dispatch, never stored. Other VM jobs return 409 until the VM's agent is connected
         - dns: {zone:zone-id, name, type:A|AAAA|CNAME|SRV, content, data:SRV-object, record_id:optional, web:boolean}
         - r2-list: {}
         - r2-download: {key:managed-object-key}
@@ -187,7 +209,7 @@ paths:
                 host: {type: string}
                 action:
                   type: string
-                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, agent-install, dns, r2-list, r2-download]
+                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, vm-agent-install, dns, r2-list, r2-download]
                 input: {type: object, additionalProperties: true}
       responses:
         '202': {description: Queued job; poll /jobs/id}

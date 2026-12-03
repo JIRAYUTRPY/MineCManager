@@ -147,6 +147,16 @@ type logPage struct {
 // serveLog answers GET /v1/fleet/logs/<id>?since=N. The caller already holds admin:fleet.
 func (s *Service) serveLog(w http.ResponseWriter, r *http.Request, id, actor string) {
 	since, _ := strconv.Atoi(r.URL.Query().Get("since"))
+	page, found := s.logPageFor(id, since, actor)
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	reply(w, 200, page)
+}
+
+// logPageFor returns the console lines of a job or synchronous request from line `since` on.
+func (s *Service) logPageFor(id string, since int, actor string) (logPage, bool) {
 	page := logPage{Lines: []LogLine{}, Next: since}
 	s.logs.mu.Lock()
 	l := s.logs.m[id]
@@ -159,15 +169,13 @@ func (s *Service) serveLog(w http.ResponseWriter, r *http.Request, id, actor str
 		page.Next = max(since, l.next)
 		page.Done, page.Status = l.done, l.status
 		s.logs.mu.Unlock()
-		reply(w, 200, page)
-		return
+		return page, true
 	}
 	s.logs.mu.Unlock()
 	if strings.HasPrefix(id, "enroll-") {
 		// Not started yet (or not this actor's): the client stops polling once its request settles.
 		page.Status = "waiting"
-		reply(w, 200, page)
-		return
+		return page, true
 	}
 	s.Store.mu.Lock()
 	defer s.Store.mu.Unlock()
@@ -183,8 +191,7 @@ func (s *Service) serveLog(w http.ResponseWriter, r *http.Request, id, actor str
 			}
 			page.Next = max(page.Next, line.N+1)
 		}
-		reply(w, 200, page)
-		return
+		return page, true
 	}
-	http.NotFound(w, r)
+	return page, false
 }

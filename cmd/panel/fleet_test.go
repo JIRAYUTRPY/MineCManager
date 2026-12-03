@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"github.com/JIRAYUTRPY/MineCManager/internal/accounts"
+	"github.com/JIRAYUTRPY/MineCManager/internal/agentproto"
 	"github.com/JIRAYUTRPY/MineCManager/internal/fleet"
 	"io"
 	"net/http"
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // releaseLists stands in for the platform APIs behind the release picker.
@@ -32,6 +36,67 @@ type browserRunner struct {
 	mu      sync.Mutex
 	content string
 	servers []map[string]any // what deploy has "installed"
+	ctx     context.Context
+}
+
+// fakeAgent plays mcm-vm-agent after the mocked SSH install: it dials the Panel's agent endpoint
+// with the issued credentials, publishes live state, and runs jobs with the same mock.
+func (b *browserRunner) fakeAgent(q map[string]any) {
+	pair, e := tls.X509KeyPair([]byte(q["cert_pem"].(string)), []byte(q["key_pem"].(string)))
+	if e != nil {
+		return
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(q["ca_pem"].(string)))
+	c, e := agentproto.Dial(b.ctx, q["panel_url"].(string)+agentproto.Path, &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{pair}, ServerName: "mcm-panel"}, http.Header{"Authorization": {"Bearer " + q["token"].(string)}, "X-Mcm-Host": {q["host"].(string)}})
+	if e != nil {
+		return
+	}
+	defer c.Close()
+	c.WriteMessage(agentproto.Message{Type: agentproto.Hello, Hello: &agentproto.HelloInfo{Version: "test", Arch: "x86_64"}})
+	go func() {
+		for {
+			b.mu.Lock()
+			servers := []agentproto.Server{}
+			for _, sv := range b.servers {
+				servers = append(servers, agentproto.Server{Server: sv["server"].(string), Platform: sv["platform"].(string), Version: sv["version"].(string), Port: 25565, RAMMB: 2048, Active: true, UnitState: "active"})
+			}
+			b.mu.Unlock()
+			st := &agentproto.State{At: time.Now(), Metrics: agentproto.Metrics{CPUCount: 4, CPUPercent: 12, RAMTotal: 8 << 30, RAMAvailable: 6 << 30, DiskTotal: 80 << 30, DiskFree: 60 << 30, UptimeSeconds: 3600}, Servers: servers}
+			if c.WriteMessage(agentproto.Message{Type: agentproto.StateMsg, State: st}) != nil {
+				return
+			}
+			select {
+			case <-b.ctx.Done():
+				return
+			case <-c.Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	}()
+	for {
+		m, e := c.ReadMessage(time.Minute)
+		if e != nil {
+			return
+		}
+		switch m.Type {
+		case agentproto.JobRun:
+			go func(m agentproto.Message) {
+				c.WriteMessage(agentproto.Message{Type: agentproto.JobLog, ID: m.ID, Text: "agent: " + m.Input["action"].(string)})
+				out, e := b.Run(b.ctx, fleet.Host{}, m.Input)
+				done := agentproto.Message{Type: agentproto.JobDone, ID: m.ID, Result: out}
+				if e != nil {
+					done.Error = e.Error()
+				}
+				c.WriteMessage(done)
+			}(m)
+		case agentproto.TailStart:
+			c.WriteMessage(agentproto.Message{Type: agentproto.TailLine, ID: m.ID, Text: "[Server thread/INFO]: Done (1.0s)! For help, type \"help\""})
+		case agentproto.HTTPReq:
+			c.WriteMessage(agentproto.Message{Type: agentproto.HTTPRes, ID: m.ID, HTTP: &agentproto.HTTPExchange{Status: 200, Header: map[string]string{"Content-Type": "application/json"}, Body: []byte(`[{"name":"Fake.jar","size":1,"sha256":"` + strings.Repeat("a", 64) + `"}]`)}})
+		}
+	}
 }
 
 func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (json.RawMessage, error) {
@@ -50,8 +115,9 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 		raw, _ := base64.StdEncoding.DecodeString(q["content"].(string))
 		b.content = string(raw)
 		out = map[string]any{"sha256": "updated", "previous_copy": "/var/lib/minecmanager/file-history/test"}
-	case "agent-install":
-		out = map[string]any{"agent": "running", "server": q["server"], "bridge": q["bridge"] != nil}
+	case "vm-agent-install":
+		go b.fakeAgent(q)
+		out = map[string]any{"agent": "started", "host": q["host"]}
 	case "deploy":
 		b.servers = append(b.servers, map[string]any{"server": q["server"], "platform": q["platform"], "version": q["version"], "port": q["port"], "ram_mb": q["ram_mb"], "active": true})
 		out = map[string]any{"server": q["server"], "platform": q["platform"], "note": "service started"}
@@ -116,15 +182,22 @@ func TestFleetBrowser(t *testing.T) {
 	t.Cleanup(func() { users.Close() })
 	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read"}}}}}
 	bundle := t.TempDir()
-	os.WriteFile(filepath.Join(bundle, "mcm-agent-linux-amd64"), []byte("agent"), 0o755)
+	os.WriteFile(filepath.Join(bundle, "mcm-vm-agent-linux-amd64"), []byte("agent"), 0o755)
 	t.Setenv("MCM_AGENT_BUNDLE", bundle)
 	runner := &browserRunner{content: "motd=before\n"}
 	s.fleet = &fleet.Service{Store: store, Runner: runner, Guard: s.fleetGuard, Client: &http.Client{Transport: releaseLists{}}, Audit: func(actor, host, action, phase string, status int) error {
 		return s.record(auditEvent{KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 	}}
 	s.fleet.OnAgent = s.registerFleetNode
+	s.fleet.RequireAgent = true
+	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(s.fleet.ServeAgent))
+	endpoint.TLS = s.fleet.AgentTLS()
+	endpoint.StartTLS()
+	defer endpoint.Close()
+	s.fleet.AgentURL = endpoint.URL
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	runner.ctx = ctx
 	go s.fleet.Run(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/", s.handle)

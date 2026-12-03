@@ -3,7 +3,7 @@
 import base64, stat, importlib.util, json, pathlib, pwd, tempfile, unittest, io, zipfile, hashlib
 from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-spec=importlib.util.spec_from_file_location('remote',ROOT/'internal/fleet/remote.py');remote=importlib.util.module_from_spec(spec);spec.loader.exec_module(remote)
+spec=importlib.util.spec_from_file_location('remote',ROOT/'internal/remote/remote.py');remote=importlib.util.module_from_spec(spec);spec.loader.exec_module(remote)
 class RemoteTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.base=pathlib.Path(self.temp.name)
@@ -43,34 +43,38 @@ class RemoteTests(unittest.TestCase):
   with patch.object(remote,'unit_show',side_effect=lambda u,p:shown[p]),patch.object(remote.subprocess,'run',return_value=journal):
    self.assertFalse(remote.run_done('mcm-survival.service'))
    shown['ActiveState']='active';self.assertTrue(remote.run_done('mcm-survival.service'))
- def test_agent_install_writes_private_files_and_never_logs_secrets(self):
+ def test_vm_agent_install_writes_private_files_and_never_logs_secrets(self):
   root=remote.BASE/'survival';(root/'world').mkdir(parents=True);(root/'server.properties').write_text('x')
-  (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'server':'survival','path':str(root)}))
-  binary=b'agent-binary';token='a'*64
-  q={'server':'survival','agent':base64.b64encode(binary).decode(),'agent_sha256':hashlib.sha256(binary).hexdigest(),'token':token,
-     'ca_pem':'-----BEGIN CERTIFICATE-----\nCA','cert_pem':'-----BEGIN CERTIFICATE-----\nC','key_pem':'-----BEGIN PRIVATE KEY-----\nSECRETKEY'}
-  me=pwd.getpwuid(remote.os.getuid());import grp as g;group=g.getgrgid(remote.os.getgid())
-  dirs={k:self.base/k for k in ('home','etc','agentstate','units')}
+  (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'server':'survival','platform':'paper','version':'1.21.6','path':str(root)}))
+  binary=b'agent-binary';token='a'*64;jar=b'bridge'
+  q={'host':'game','panel_url':'https://127.0.0.1:47811','agent':base64.b64encode(binary).decode(),'agent_sha256':hashlib.sha256(binary).hexdigest(),'token':token,
+     'ca_pem':'-----BEGIN CERTIFICATE-----\nCA','cert_pem':'-----BEGIN CERTIFICATE-----\nC','key_pem':'-----BEGIN PRIVATE KEY-----\nSECRETKEY',
+     'bridge':base64.b64encode(jar).decode(),'bridge_sha256':hashlib.sha256(jar).hexdigest()}
+  me=pwd.getpwuid(remote.os.getuid())
+  dirs={k:self.base/k for k in ('home','etc','units')}
   for d in dirs.values():d.mkdir()
+  (dirs['units']/'mcm-agent.service').write_text('old')
   logs=[];calls=[]
-  with patch.object(remote,'AGENT_HOME',dirs['home']),patch.object(remote,'AGENT_ETC',dirs['etc']),patch.object(remote,'AGENT_STATE',dirs['agentstate']),patch.object(remote,'UNITS',dirs['units']),\
-       patch.object(remote,'POLKIT',self.base/'polkit'/'rule'),patch.object(remote,'ensure_polkit'),patch.object(remote,'log',side_effect=logs.append),\
-       patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.pwd,'getpwnam',return_value=me),patch.object(remote.grp,'getgrnam',return_value=group),\
-       patch.object(remote.os,'chown'),patch.object(remote.socket,'create_connection'):
-   out=remote.agent_install(q)
-   self.assertEqual(out['agent'],'running')
-   env=(dirs['etc']/'agent.env').read_text()
-   self.assertIn('MCM_AGENT_ADDR=127.0.0.1:9081',env);self.assertIn('MCM_SYSTEMD_UNIT=mcm-survival.service',env)
-   self.assertEqual(stat.S_IMODE((dirs['etc']/'agent.env').stat().st_mode),0o600)
-   self.assertEqual(stat.S_IMODE((dirs['etc']/'tls'/'key.pem').stat().st_mode),0o640)
-   self.assertEqual((dirs['home']/'mcm-agent').read_bytes(),binary)
+  with patch.object(remote,'AGENT_HOME',dirs['home']),patch.object(remote,'AGENT_ETC',dirs['etc']),patch.object(remote,'UNITS',dirs['units']),\
+       patch.object(remote,'POLKIT',self.base/'polkit'),patch.object(remote,'log',side_effect=logs.append),\
+       patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.subprocess,'run'),patch.object(remote.pwd,'getpwnam',return_value=me),\
+       patch.object(remote.os,'chown'):
+   out=remote.vm_agent_install(q)
+   self.assertEqual(out,{'agent':'started','host':'game','servers':['survival'],'bridge':True})
+   cfg=json.loads((dirs['etc']/'agent.json').read_text())
+   self.assertEqual((cfg['panel_url'],cfg['host'],cfg['token']),('https://127.0.0.1:47811','game',token))
+   self.assertEqual(stat.S_IMODE((dirs['etc']/'agent.json').stat().st_mode),0o600)
+   self.assertEqual(stat.S_IMODE((dirs['etc']/'tls'/'key.pem').stat().st_mode),0o600)
+   self.assertEqual((dirs['home']/'mcm-vm-agent').read_bytes(),binary)
+   self.assertIn('Restart=always',(dirs['units']/'mcm-vm-agent.service').read_text())
+   self.assertFalse((dirs['units']/'mcm-agent.service').exists())
+   self.assertEqual((root/'plugins'/'MineCManagerBridge.jar').read_bytes(),jar)
    self.assertTrue(stat.S_IMODE(root.stat().st_mode)&0o2070==0o2070)
    self.assertIn('UMask=0007',(dirs['units']/'mcm-survival.service.d'/'50-mcm-bridge.conf').read_text())
-   self.assertIn(('systemctl','restart','mcm-agent.service'),calls)
+   self.assertIn(('systemctl','restart','mcm-vm-agent.service'),calls)
    self.assertFalse(any(token in l or 'SECRETKEY' in l for l in logs))
-   with self.assertRaisesRegex(ValueError,'checksum'):remote.agent_install(q|{'agent_sha256':'0'*64})
-   (remote.STATE/'servers'/'other.json').write_text(json.dumps({'server':'other','path':str(root)}))
-   with self.assertRaisesRegex(ValueError,'one agent per VM'):remote.agent_install(q|{'server':'other'})
+   with self.assertRaisesRegex(ValueError,'checksum'):remote.vm_agent_install(q|{'agent_sha256':'0'*64})
+   with self.assertRaisesRegex(ValueError,'Panel URL'):remote.vm_agent_install(q|{'panel_url':'http://x'})
  def test_backup_restore_and_restart(self):
   root=remote.BASE/'survival';root.mkdir();(root/'world').mkdir();(root/'world'/'level.dat').write_bytes(b'world snapshot')
   (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'path':str(root)}))

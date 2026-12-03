@@ -3,22 +3,17 @@ package fleet
 import (
 	"bytes"
 	"context"
-	_ "embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 
 	"io"
 	"net"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/JIRAYUTRPY/MineCManager/internal/remote"
 	"golang.org/x/crypto/ssh"
 )
-
-//go:embed remote.py
-var remoteScript string
 
 type Runner interface {
 	Run(context.Context, Host, map[string]any) (json.RawMessage, error)
@@ -31,50 +26,6 @@ var (
 	errHostKeyMismatch = errors.New("SSH host fingerprint mismatch; verify the host key in the VM console")
 	errSSHHandshake    = errors.New("SSH authentication or negotiation failed; check the user, credentials and SSH settings")
 )
-
-type boundedBuffer struct {
-	data bytes.Buffer
-	max  int
-}
-
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if b.data.Len()+len(p) > b.max {
-		return 0, errors.New("remote output exceeds limit")
-	}
-	return b.data.Write(p)
-}
-
-// logWriter routes "MCM_LOG <json string>" lines to the live log and keeps the
-// rest (the final JSON result) in the bounded result buffer.
-type logWriter struct {
-	ctx context.Context
-	out *boundedBuffer
-	buf []byte
-}
-
-func (l *logWriter) Write(p []byte) (int, error) {
-	l.buf = append(l.buf, p...)
-	for {
-		i := bytes.IndexByte(l.buf, '\n')
-		if i < 0 {
-			break
-		}
-		if text, ok := bytes.CutPrefix(l.buf[:i], []byte("MCM_LOG ")); ok {
-			var line string
-			if json.Unmarshal(text, &line) == nil {
-				logf(l.ctx, "%s", line)
-			}
-		} else if _, e := l.out.Write(l.buf[:i+1]); e != nil {
-			return 0, e
-		}
-		l.buf = l.buf[i+1:]
-	}
-	if len(l.buf) > l.out.max {
-		return 0, errors.New("remote output exceeds limit")
-	}
-	return len(p), nil
-}
-func (l *logWriter) flush() error { _, e := l.out.Write(l.buf); l.buf = nil; return e }
 
 func dialOne(ctx context.Context, addr string, port int, cfg *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
 	d := net.Dialer{Timeout: timeout}
@@ -202,12 +153,11 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 		return nil, e
 	}
 	defer session.Close()
-	b, e := json.Marshal(input)
+	b, e := remote.Frame(input)
 	if e != nil {
 		return nil, e
 	}
-	b = append([]byte("MCM_INPUT_V1\n"), b...)
-	command := "python3 -c \"import base64;exec(base64.b64decode('" + base64.StdEncoding.EncodeToString([]byte(remoteScript)) + "'))\""
+	command := remote.Command()
 	if h.User != "root" {
 		if h.Password != "" {
 			command = "sudo -S -p '' " + command
@@ -222,28 +172,13 @@ func (SSHRunner) Run(ctx context.Context, h Host, input map[string]any) (json.Ra
 		logf(ctx, "รันโปรแกรมควบคุมบน VM ผ่าน sudo")
 	}
 	session.Stdin = bytes.NewReader(b)
-	out := &boundedBuffer{max: 4 << 20}
-	lw := &logWriter{ctx: ctx, out: out}
-	session.Stdout = lw
+	out := &remote.Output{Log: func(line string) { logf(ctx, "%s", line) }}
+	session.Stdout = out
 	// stderr may contain credentials or secrets from files; never persist or expose it.
 	session.Stderr = io.Discard
-	if e = session.Run(command); e == nil {
-		e = lw.flush()
-	}
-	if e != nil {
+	if e = session.Run(command); e != nil {
 		logf(ctx, "โปรแกรมบน VM จบด้วยข้อผิดพลาด (ไม่แสดง stderr เพื่อป้องกัน secret รั่ว)")
 		return nil, errors.New("remote operation failed: verify Python 3, sudo rights, OS and connectivity; inspect VM state before retry")
 	}
-	result := bytes.TrimSpace(out.data.Bytes())
-	if !json.Valid(result) {
-		return nil, errors.New("invalid remote response")
-	}
-	var envelope struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(result, &envelope)
-	if envelope.Error != "" {
-		return nil, errors.New(strings.TrimSpace(envelope.Error))
-	}
-	return append(json.RawMessage(nil), result...), nil
+	return out.Result()
 }

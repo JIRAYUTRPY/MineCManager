@@ -14,46 +14,50 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
+	"log"
 	"math/big"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
-// Agent nodes for Fleet servers. The Panel installs mcm-agent on a Fleet VM over the pinned SSH
-// connection and reaches it the same way: the agent listens on 127.0.0.1:9081 only, and the Panel
-// dials it through an SSH tunnel, so no port is opened on the VM. Mutual TLS (a private CA kept in
-// the encrypted vault) and a per-node bearer token still protect every request end to end.
+// VM agents (mcm-vm-agent) are installed once per VM over SSH and then replace SSH for every
+// operation. Like a Jenkins inbound agent, the agent dials out to the Panel's agent endpoint over
+// mutual TLS (a private CA kept in the encrypted vault) with a per-VM token, and keeps one
+// WebSocket open. When the Panel has no address the VM can reach (MCM_AGENT_URL unset), the Panel
+// holds an SSH reverse tunnel so the agent dials 127.0.0.1:<port> on its own VM instead.
 
-// AgentAuthority is the vault-held private CA and the Panel's client certificate (PEM).
+// AgentAuthority is the vault-held private CA and the Panel's agent-endpoint certificate (PEM).
 type AgentAuthority struct {
 	CACert     string `json:"ca_cert"`
 	CAKey      string `json:"ca_key"`
-	ClientCert string `json:"client_cert"`
-	ClientKey  string `json:"client_key"`
+	ServerCert string `json:"server_cert"`
+	ServerKey  string `json:"server_key"`
 }
 
-// AgentNode is the agent installed on one VM (one agent per VM, managing one Fleet server).
+// AgentNode is the agent installed on one VM.
 type AgentNode struct {
-	Node      string    `json:"node"`
 	Host      string    `json:"host"`
-	Server    string    `json:"server"`
 	Token     string    `json:"token"`
 	Bridge    bool      `json:"bridge"`
 	Installed time.Time `json:"installed"`
 }
 
-// AgentURL is the address the Panel uses for a node; its host is a name only the tunnel resolves.
-func AgentURL(node string) string          { return "https://" + agentName(node) + ":9081" }
-func agentName(node string) string         { return "mcm-agent-" + node }
+// AgentURL is the registered URL of a Fleet node <host>-<server>; requests to it travel over the
+// VM agent's connection, never over the network to this name.
+func AgentURL(node string) string          { return "https://mcm-agent-" + node + ":9081" }
 func agentNode(host, server string) string { return host + "-" + server }
+
+// panelName is the name on the Panel's agent-endpoint certificate; agents verify it whatever
+// address they dial (a public URL or the reverse tunnel on loopback).
+const panelName = "mcm-panel"
+
+func agentClientName(host string) string { return "mcm-vm-agent-" + host }
 
 func pemBlock(kind string, der []byte) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
@@ -73,32 +77,35 @@ func serial() *big.Int {
 	return n.Add(n, big.NewInt(1))
 }
 
-// authority returns the vault CA, creating it and the Panel client certificate on first use.
+// authority returns the vault CA and the Panel endpoint certificate, creating them on first use.
 // The caller holds Store.mu.
 func (s *state) authority() (AgentAuthority, error) {
-	if s.Agent.CACert != "" {
-		return s.Agent, nil
+	a := s.Agent
+	if a.CACert == "" {
+		caKey, caKeyPEM, e := newKey()
+		if e != nil {
+			return AgentAuthority{}, e
+		}
+		now := time.Now()
+		ca := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "MineCManager Fleet agent CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0),
+			IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+		caDER, e := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+		if e != nil {
+			return AgentAuthority{}, e
+		}
+		a = AgentAuthority{CACert: pemBlock("CERTIFICATE", caDER), CAKey: caKeyPEM}
 	}
-	caKey, caKeyPEM, e := newKey()
-	if e != nil {
-		return AgentAuthority{}, e
-	}
-	now := time.Now()
-	ca := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "MineCManager Fleet agent CA"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0),
-		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
-	caDER, e := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
-	if e != nil {
-		return AgentAuthority{}, e
-	}
-	a := AgentAuthority{CACert: pemBlock("CERTIFICATE", caDER), CAKey: caKeyPEM}
-	if a.ClientCert, a.ClientKey, e = a.issue("mcm-panel", x509.ExtKeyUsageClientAuth); e != nil {
-		return AgentAuthority{}, e
+	if a.ServerCert == "" {
+		var e error
+		if a.ServerCert, a.ServerKey, e = a.issue(panelName, x509.ExtKeyUsageServerAuth); e != nil {
+			return AgentAuthority{}, e
+		}
 	}
 	s.Agent = a
 	return a, nil
 }
 
-// issue signs a leaf certificate; a server certificate names only the tunnel host name.
+// issue signs a leaf certificate named name (also its DNS name for server certificates).
 func (a AgentAuthority) issue(name string, usage x509.ExtKeyUsage) (certPEM, keyPEM string, err error) {
 	caCert, caKey, err := a.parse()
 	if err != nil {
@@ -132,7 +139,32 @@ func (a AgentAuthority) parse() (*x509.Certificate, any, error) {
 	return c, k, e
 }
 
-// AgentBundle is where the Panel finds mcm-agent-linux-<arch> and, optionally,
+// AgentTLS is the TLS configuration of the Panel's agent endpoint: the vault certificate, and
+// client certificates required and verified against the vault CA. It is read per handshake, so an
+// authority created after start-up is picked up.
+func (s *Service) AgentTLS() *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS13, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		s.Store.mu.Lock()
+		fresh := s.Store.data.Agent.ServerCert == ""
+		a, e := s.Store.data.authority()
+		if e == nil && fresh {
+			e = s.Store.save()
+		}
+		s.Store.mu.Unlock()
+		if e != nil {
+			return nil, e
+		}
+		pair, e := tls.X509KeyPair([]byte(a.ServerCert), []byte(a.ServerKey))
+		if e != nil {
+			return nil, e
+		}
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM([]byte(a.CACert))
+		return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"http/1.1"}}, nil
+	}}
+}
+
+// agentBundle is where the Panel finds mcm-vm-agent-linux-<arch> and, optionally,
 // MineCManagerBridge.jar to ship to VMs (MCM_AGENT_BUNDLE).
 func agentBundle() string { return os.Getenv("MCM_AGENT_BUNDLE") }
 
@@ -157,14 +189,20 @@ func readBundle(name string, limit int64) ([]byte, error) {
 // bridgeRelease matches the Paper releases the bundled bridge plugin supports (api-version 1.21).
 var bridgeRelease = regexp.MustCompile(`^1\.21(?:\.[0-9]+)?$`)
 
-// prepareAgentInstall adds the agent binary, credentials and optional bridge to a job's input,
-// at dispatch time only, so they are never stored in the job record. It returns the node record
-// to save once the VM reports success.
-func (s *Service) prepareAgentInstall(ctx context.Context, h Host, input map[string]any) (AgentNode, error) {
-	server, _ := input["server"].(string)
-	if !idPattern.MatchString(server) {
-		return AgentNode{}, errors.New("invalid server ID")
+// TunnelPort is where the agent dials on its own VM when the Panel holds a reverse tunnel.
+const TunnelPort = 47811
+
+// agentPanelURL is the address agents dial: MCM_AGENT_URL, or the reverse tunnel on loopback.
+func (s *Service) agentPanelURL() string {
+	if s.AgentURL != "" {
+		return s.AgentURL
 	}
+	return "https://127.0.0.1:" + strconv.Itoa(TunnelPort)
+}
+
+// prepareAgentInstall adds the agent binary, credentials and bridge to a vm-agent-install job's
+// input at dispatch only, so they are never stored in the job record.
+func (s *Service) prepareAgentInstall(ctx context.Context, h Host, input map[string]any) (AgentNode, error) {
 	logf(ctx, "อ่านสถาปัตยกรรม CPU ของ VM")
 	raw, e := s.Runner.Run(ctx, h, map[string]any{"action": "metrics"})
 	if e != nil {
@@ -181,66 +219,51 @@ func (s *Service) prepareAgentInstall(ctx context.Context, h Host, input map[str
 	if arch == "" {
 		return AgentNode{}, errors.New("unsupported VM architecture " + probe.Arch + "; amd64 or arm64 required")
 	}
-	var platform, version string
-	for _, sv := range probe.Servers {
-		if sv.Server == server {
-			platform, version = sv.Platform, sv.Version
-		}
-	}
-	if platform == "" {
-		return AgentNode{}, errors.New("server " + server + " is not installed on this VM")
-	}
-	binary, e := readBundle("mcm-agent-linux-"+arch, 64<<20)
+	binary, e := readBundle("mcm-vm-agent-linux-"+arch, 64<<20)
 	if e != nil {
-		return AgentNode{}, errors.New("this Panel build has no mcm-agent for " + arch + " (MCM_AGENT_BUNDLE)")
+		return AgentNode{}, errors.New("this Panel build has no mcm-vm-agent for " + arch + " (MCM_AGENT_BUNDLE)")
 	}
-	node := agentNode(h.ID, server)
 	s.Store.mu.Lock()
 	a, e := s.Store.data.authority()
-	existing, had := s.Store.data.Agents[h.ID]
-	if e == nil && !had {
+	if e == nil {
 		e = s.Store.save() // keep the CA even if this install fails
 	}
+	existing := s.Store.data.Agents[h.ID]
 	s.Store.mu.Unlock()
 	if e != nil {
 		return AgentNode{}, e
 	}
-	if had && existing.Server != server {
-		return AgentNode{}, errors.New("this VM's agent already manages " + existing.Server + "; one agent per VM")
-	}
-	cert, key, e := a.issue(agentName(node), x509.ExtKeyUsageServerAuth)
+	cert, key, e := a.issue(agentClientName(h.ID), x509.ExtKeyUsageClientAuth)
 	if e != nil {
 		return AgentNode{}, e
 	}
 	token := existing.Token
-	if token == "" {
+	if len(token) != 64 {
 		b := make([]byte, 32)
 		_, _ = rand.Read(b)
 		token = hex.EncodeToString(b)
 	}
 	sum := sha256.Sum256(binary)
-	input["agent"] = base64.StdEncoding.EncodeToString(binary)
-	input["agent_sha256"] = hex.EncodeToString(sum[:])
+	input["host"], input["panel_url"] = h.ID, s.agentPanelURL()
+	input["agent"], input["agent_sha256"] = base64.StdEncoding.EncodeToString(binary), hex.EncodeToString(sum[:])
 	input["ca_pem"], input["cert_pem"], input["key_pem"], input["token"] = a.CACert, cert, key, token
-	n := AgentNode{Node: node, Host: h.ID, Server: server, Token: token}
-	switch {
-	case platform != "paper" || !bridgeRelease.MatchString(version):
-		logf(ctx, "ข้าม Paper bridge: รองรับเฉพาะ Paper 1.21.x (server นี้เป็น %s %s) · หน้าผู้เล่นและ inventory จะใช้ไม่ได้", platform, version)
-	default:
-		if jar, e := readBundle("MineCManagerBridge.jar", 16<<20); e == nil {
-			bsum := sha256.Sum256(jar)
-			input["bridge"], input["bridge_sha256"] = base64.StdEncoding.EncodeToString(jar), hex.EncodeToString(bsum[:])
-			n.Bridge = true
-		} else {
-			logf(ctx, "ข้าม Paper bridge: Panel build นี้ไม่มี MineCManagerBridge.jar")
-		}
+	n := AgentNode{Host: h.ID, Token: token}
+	fits := false
+	for _, sv := range probe.Servers {
+		fits = fits || sv.Platform == "paper" && bridgeRelease.MatchString(sv.Version)
 	}
-	logf(ctx, "ออก certificate ของ %s จาก CA ใน vault (ไม่แสดง key / token)", agentName(node))
+	if jar, e := readBundle("MineCManagerBridge.jar", 16<<20); e == nil && fits {
+		bsum := sha256.Sum256(jar)
+		input["bridge"], input["bridge_sha256"] = base64.StdEncoding.EncodeToString(jar), hex.EncodeToString(bsum[:])
+		n.Bridge = true
+	}
+	logf(ctx, "ออก certificate ของ %s จาก CA ใน vault (ไม่แสดง key / token) · agent จะต่อไปที่ %s", agentClientName(h.ID), s.agentPanelURL())
 	return n, nil
 }
 
-// agentInstalled records a node after the VM reports a successful install and registers it.
-func (s *Service) agentInstalled(n AgentNode) error {
+// agentInstalled records the VM's agent, opens its reverse tunnel when needed and waits for it
+// to connect.
+func (s *Service) agentInstalled(ctx context.Context, n AgentNode) error {
 	n.Installed = time.Now().UTC()
 	s.Store.mu.Lock()
 	if s.Store.data.Agents == nil {
@@ -249,111 +272,135 @@ func (s *Service) agentInstalled(n AgentNode) error {
 	s.Store.data.Agents[n.Host] = n
 	e := s.Store.save()
 	s.Store.mu.Unlock()
-	s.dropTunnel(n.Host)
-	if e == nil && s.OnAgent != nil {
-		e = s.OnAgent(n.Node, AgentURL(n.Node))
+	if e != nil {
+		return e
 	}
-	return e
-}
-
-func (s *Service) agentByNode(node string) (AgentNode, Host, bool) {
-	s.Store.mu.Lock()
-	defer s.Store.mu.Unlock()
-	for _, n := range s.Store.data.Agents {
-		if n.Node == node {
-			h, ok := s.Store.data.Hosts[n.Host]
-			return n, h, ok
+	s.hub.drop(n.Host) // a reinstall replaces the token: the old connection must reconnect
+	s.ensureTunnels()
+	logf(ctx, "รอ agent ต่อเข้ามา (สูงสุด 45 วินาที)")
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if c := s.hub.get(n.Host); c != nil {
+			logf(ctx, "agent ของ %s ต่อเข้ามาแล้ว (%s, %s)", n.Host, c.hello.Version, c.hello.Arch)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return AgentNode{}, Host{}, false
+	return errors.New("agent installed but has not connected; check that the VM can reach " + s.agentPanelURL())
 }
 
-// AgentToken is the bearer token for a Fleet agent node ("" when unknown).
-func (s *Service) AgentToken(node string) string {
-	n, _, _ := s.agentByNode(node)
-	return n.Token
-}
-
+// tunnels keeps one SSH reverse tunnel per VM with an agent when MCM_AGENT_URL is unset.
 type tunnels struct {
 	mu      sync.Mutex
-	clients map[string]*ssh.Client
-	http    *http.Client
+	running map[string]context.CancelFunc
 }
 
-func (s *Service) dropTunnel(host string) {
-	s.tunnels.mu.Lock()
-	defer s.tunnels.mu.Unlock()
-	if c := s.tunnels.clients[host]; c != nil {
-		c.Close()
-		delete(s.tunnels.clients, host)
+// ensureTunnels starts tunnels for VMs with agents and stops those whose VM is gone.
+func (s *Service) ensureTunnels() {
+	if s.AgentURL != "" || s.AgentListen == "" {
+		return
 	}
-}
-
-// dialAgent opens a connection to a node's agent (127.0.0.1:9081 on its VM) through SSH.
-func (s *Service) dialAgent(ctx context.Context, addr string) (net.Conn, error) {
-	name, _, e := net.SplitHostPort(addr)
-	if e != nil || !strings.HasPrefix(name, "mcm-agent-") {
-		return nil, errors.New("not a Fleet agent address")
-	}
-	n, h, ok := s.agentByNode(strings.TrimPrefix(name, "mcm-agent-"))
-	if !ok {
-		return nil, errors.New("unknown Fleet agent node")
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		s.tunnels.mu.Lock()
-		c := s.tunnels.clients[n.Host]
-		s.tunnels.mu.Unlock()
-		if c == nil {
-			if c, _, e = connect(ctx, h); e != nil {
-				return nil, e
-			}
-			s.tunnels.mu.Lock()
-			if s.tunnels.clients == nil {
-				s.tunnels.clients = map[string]*ssh.Client{}
-			}
-			if old := s.tunnels.clients[n.Host]; old != nil {
-				c.Close()
-				c = old
-			} else {
-				s.tunnels.clients[n.Host] = c
-			}
-			s.tunnels.mu.Unlock()
-		}
-		conn, e := c.DialContext(ctx, "tcp", "127.0.0.1:9081")
-		if e == nil {
-			return conn, nil
-		}
-		s.dropTunnel(n.Host) // a stale SSH connection: redial once
-	}
-	return nil, errors.New("agent on VM is not reachable through SSH")
-}
-
-// AgentClient is the HTTP client for Fleet agent nodes: SSH-tunnelled, mutual TLS with the vault CA.
-func (s *Service) AgentClient() (*http.Client, error) {
 	s.Store.mu.Lock()
-	a := s.Store.data.Agent
-	s.Store.mu.Unlock()
-	if a.CACert == "" {
-		return nil, errors.New("no Fleet agent has been installed")
+	want := map[string]bool{}
+	for host := range s.Store.data.Agents {
+		if _, ok := s.Store.data.Hosts[host]; ok {
+			want[host] = true
+		}
 	}
+	s.Store.mu.Unlock()
 	s.tunnels.mu.Lock()
 	defer s.tunnels.mu.Unlock()
-	if s.tunnels.http != nil {
-		return s.tunnels.http, nil
+	if s.tunnels.running == nil {
+		s.tunnels.running = map[string]context.CancelFunc{}
 	}
-	pair, e := tls.X509KeyPair([]byte(a.ClientCert), []byte(a.ClientKey))
+	for host, stop := range s.tunnels.running {
+		if !want[host] {
+			stop()
+			delete(s.tunnels.running, host)
+		}
+	}
+	for host := range want {
+		if s.tunnels.running[host] == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			s.tunnels.running[host] = cancel
+			go s.holdTunnel(ctx, host)
+		}
+	}
+}
+
+// holdTunnel keeps VM 127.0.0.1:TunnelPort forwarded to the Panel's agent endpoint, reconnecting.
+func (s *Service) holdTunnel(ctx context.Context, host string) {
+	wait := 2 * time.Second
+	for ctx.Err() == nil {
+		s.Store.mu.Lock()
+		h, ok := s.Store.data.Hosts[host]
+		s.Store.mu.Unlock()
+		if !ok {
+			return
+		}
+		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		c, _, e := connect(dctx, h)
+		cancel()
+		if e == nil {
+			if l, le := c.Listen("tcp", "127.0.0.1:"+strconv.Itoa(TunnelPort)); le == nil {
+				wait = 2 * time.Second
+				stop := make(chan struct{})
+				go func() {
+					select {
+					case <-ctx.Done():
+					case <-stop:
+					}
+					c.Close()
+				}()
+				// Keepalives detect a dead SSH connection; the listener then fails and we redial.
+				go func() {
+					t := time.NewTicker(30 * time.Second)
+					defer t.Stop()
+					for {
+						select {
+						case <-stop:
+							return
+						case <-t.C:
+							if _, _, e := c.SendRequest("keepalive@minecmanager", true, nil); e != nil {
+								c.Close()
+								return
+							}
+						}
+					}
+				}()
+				for {
+					in, ae := l.Accept()
+					if ae != nil {
+						break
+					}
+					go s.pipeToAgentEndpoint(in)
+				}
+				close(stop)
+			} else {
+				log.Printf("fleet: reverse tunnel on %s refused: %v", host, le)
+			}
+			c.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, time.Minute)
+	}
+}
+
+func (s *Service) pipeToAgentEndpoint(in net.Conn) {
+	defer in.Close()
+	out, e := net.DialTimeout("tcp", s.AgentListen, 10*time.Second)
 	if e != nil {
-		return nil, e
+		return
 	}
-	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM([]byte(a.CACert))
-	tr := &http.Transport{
-		DialContext:           func(ctx context.Context, _, addr string) (net.Conn, error) { return s.dialAgent(ctx, addr) },
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{pair}},
-		ResponseHeaderTimeout: 10 * time.Minute,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConnsPerHost:   2,
-	}
-	s.tunnels.http = &http.Client{Transport: tr, Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return s.tunnels.http, nil
+	defer out.Close()
+	go func() { io.Copy(out, in); out.Close() }()
+	io.Copy(in, out)
 }

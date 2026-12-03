@@ -10,23 +10,6 @@ import (
 	"testing"
 )
 
-func TestLogWriterSplitsConsoleFramesFromResult(t *testing.T) {
-	var got []string
-	ctx := withLog(context.Background(), func(s string) { got = append(got, s) })
-	w := &logWriter{ctx: ctx, out: &boundedBuffer{max: 1 << 20}}
-	for _, chunk := range []string{"MCM_LOG \"one\"\nMCM_L", "OG \"\\u0e44\"\n{\"ok\"", ":true}\n"} {
-		if _, e := w.Write([]byte(chunk)); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if e := w.flush(); e != nil {
-		t.Fatal(e)
-	}
-	if strings.Join(got, "|") != "one|ไ" || strings.TrimSpace(w.out.data.String()) != `{"ok":true}` {
-		t.Fatalf("%q %q", got, w.out.data.String())
-	}
-}
-
 func readLog(t *testing.T, s *Service, id, since, actor string) logPage {
 	t.Helper()
 	w := httptest.NewRecorder()

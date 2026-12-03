@@ -4,10 +4,12 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"time"
 )
 
-// nodeAuth picks the transport and bearer token for an agent node: Fleet nodes go through the
-// Fleet SSH tunnel with the vault CA and token; others use the environment-configured mTLS client.
+// nodeAuth picks the transport and bearer token for an agent node: Fleet nodes travel over their
+// VM agent's connection (the agent authenticates to its in-process API itself); others use the
+// environment-configured mTLS client and token.
 func (s *server) nodeAuth(n nodeConfig) (*http.Client, string, error) {
 	if !n.Fleet {
 		return s.client, os.Getenv(n.TokenEnv), nil
@@ -15,12 +17,7 @@ func (s *server) nodeAuth(n nodeConfig) (*http.Client, string, error) {
 	if s.fleet == nil {
 		return nil, "", errors.New("Fleet is not configured")
 	}
-	token := s.fleet.AgentToken(n.ID)
-	if token == "" {
-		return nil, "", errors.New("Fleet agent node is no longer in the vault")
-	}
-	c, e := s.fleet.AgentClient()
-	return c, token, e
+	return &http.Client{Transport: s.fleet.NodeTransport(), Timeout: 10 * time.Minute}, "fleet-agent", nil
 }
 
 // registerFleetNode adds (or keeps) a Fleet agent node in panel.json after the Fleet service

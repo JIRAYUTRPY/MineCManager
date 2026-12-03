@@ -12,7 +12,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /mcm-panel ./cmd/panel
 # The agent the Panel installs on Fleet VMs over SSH, for both supported VM architectures.
-RUN mkdir /bundle && for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o /bundle/mcm-agent-linux-$arch ./cmd/agent; done
+RUN mkdir /bundle && for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o /bundle/mcm-vm-agent-linux-$arch ./cmd/vm-agent; done
 FROM maven:3.9-eclipse-temurin-21 AS bridge
 WORKDIR /src
 COPY paper-bridge/ ./

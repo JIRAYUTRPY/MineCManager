@@ -1,6 +1,6 @@
 {{define "hosts"}}
 <section id="hosts">
-<div class="card-head"><h2>เครื่องที่ลงทะเบียน</h2><p class="hint">เลือก VM แล้วอ่านทรัพยากรหรือรายการ Minecraft ที่ติดตั้งไว้</p></div>
+<div class="card-head"><h2>เครื่องที่ลงทะเบียน</h2><p class="hint">เลือก VM เพื่อดูทรัพยากรแบบสดจาก agent หรือเพิ่ม VM ใหม่ แล้วติดตั้ง Agent เป็นขั้นตอนถัดไป</p></div>
 <div class="toolbar">{{template "hostSelect" .}}<button id="metrics" class="primary">อ่าน CPU / RAM / Disk</button><button id="hostServers">รายการ Minecraft</button></div>
 <div id="metricsView" class="stat-row"></div>
 <details class="fold">
@@ -34,13 +34,18 @@
 <div class="danger-zone"><button id="deleteHost" class="danger">นำเครื่องที่เลือกออกจาก Panel</button></div>
 </details>
 </section>
+<section id="agentCard">
+<div class="vm-head"><h2>Agent ของ VM นี้</h2><span id="agentState"></span><button id="installAgent" type="button" class="primary">ติดตั้ง Agent</button></div>
+<p id="agentInfo" class="hint"></p>
+<p class="hint">Agent (mcm-vm-agent) รันเป็น root และต่อออกมาหา Panel เอง แบบ Jenkins inbound agent ทั้งสถานะ, metrics, log และทุกงานบน VM วิ่งผ่าน agent แบบ realtime ไม่ต้องเปิด port บน VM</p>
+</section>
 {{end}}
 
 {{define "minecraft"}}
 <section id="minecraft">
 <div class="vm-head"><h2>Minecraft บน VM นี้</h2><small id="serversSeen"></small><button id="refreshServers" type="button" class="ghost">รีเฟรช</button></div>
 <div class="toolbar">{{template "hostSelect" .}}</div>
-<div class="scroll"><table><thead><tr><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>RAM</th><th>สถานะ</th><th>Agent</th><th></th></tr></thead><tbody id="serverRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>RAM</th><th>สถานะ</th><th></th></tr></thead><tbody id="serverRows"></tbody></table></div>
 <p id="serversEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM นี้ ติดตั้งได้ที่ “ติดตั้ง server ใหม่” ด้านล่าง</p>
 </section>
 <section>
