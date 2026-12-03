@@ -1,6 +1,6 @@
 # Paper runtime bridge
 
-The optional `paper-bridge/` module targets **Paper 1.21.11 / Java 21**, pinned to Paper API build `1.21.11-R0.1-20260511.115010-91`. This is a chosen compatibility baseline, not a claim that it is the newest Minecraft version. It uses public Bukkit/Paper APIs and the standard main-thread scheduler; Folia is not supported.
+The optional `paper-bridge/` module supports **Paper 1.21.x / Java 21** (`api-version: '1.21'`), compiled against Paper API `1.21.1-R0.1-20250328.161643-128`, the oldest 1.21 build, so it uses no API newer than every supported server. It was verified loading on Paper 1.21.6. It uses public Bukkit/Paper APIs and the standard main-thread scheduler; Folia is not supported. Fleet installs it with `agent-install` (see fleet-architecture.md).
 
 Build with `mvn -B -ntp -f paper-bridge/pom.xml verify`, or obtain the `mcm-paper-bridge` artifact from the PR CI. Install the resulting JAR through the stopped-server plugin upload workflow. Set the same independently generated `MCM_PAPER_TOKEN` (at least 32 characters) in the Minecraft and Agent systemd environment files; do not reuse the agent or panel token. Restart both services to load environment changes, then start Minecraft. The plugin refuses to enable without its token and listens only on **127.0.0.1:9082**. Do not publish this port.
 

@@ -36,7 +36,10 @@ type keyConfig struct {
 type nodeConfig struct {
 	ID       string `json:"id"`
 	URL      string `json:"url"`
-	TokenEnv string `json:"token_env"`
+	TokenEnv string `json:"token_env,omitempty"`
+	// Fleet nodes are agents the Panel installed over SSH: reached through an SSH tunnel with the
+	// vault CA, and their token lives in the Fleet vault rather than in the environment.
+	Fleet bool `json:"fleet,omitempty"`
 }
 type config struct {
 	Keys  []keyConfig  `json:"keys"`
@@ -102,10 +105,16 @@ func validate(c config) error {
 		}
 	}
 	for _, n := range c.Nodes {
-		if !validID.MatchString(n.ID) || nodes[n.ID] || n.TokenEnv == "" {
+		if !validID.MatchString(n.ID) || nodes[n.ID] || n.TokenEnv == "" && !n.Fleet {
 			return errors.New("duplicate or invalid node")
 		}
 		nodes[n.ID] = true
+		if n.Fleet {
+			if n.TokenEnv != "" || n.URL != fleet.AgentURL(n.ID) {
+				return fmt.Errorf("invalid Fleet node %s", n.ID)
+			}
+			continue
+		}
 		u, e := url.Parse(n.URL)
 		if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || u.Hostname() == "" {
 			return fmt.Errorf("invalid URL for node %s", n.ID)
@@ -370,7 +379,12 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request failed", 500)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv(node.TokenEnv))
+	client, token, e := s.nodeAuth(*node)
+	if e != nil {
+		http.Error(w, "agent unavailable: "+e.Error(), 502)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	req.Header.Set("If-Match", r.Header.Get("If-Match"))
 	req.Header.Set("If-None-Match", r.Header.Get("If-None-Match"))
@@ -379,7 +393,7 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "audit unavailable; request not dispatched", 503)
 		return
 	}
-	resp, e := s.client.Do(req)
+	resp, e := client.Do(req)
 	event.Phase = "result"
 	if e != nil {
 		event.Status = 502
@@ -467,6 +481,7 @@ func main() {
 		s.fleet = &fleet.Service{Store: store, Runner: fleet.SSHRunner{}, Guard: s.fleetGuard, Audit: func(actor, host, action, phase string, status int) error {
 			return s.record(auditEvent{RequestID: requestID(), KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 		}}
+		s.fleet.OnAgent = s.registerFleetNode
 		go s.fleet.Run(context.Background())
 	}
 	mux := http.NewServeMux()

@@ -50,19 +50,23 @@ paths:
   /discover:
     post:
       summary: Discover SSH fingerprint without credentials; verify out of band before enrollment
+      parameters:
+        - {$ref: '#/components/parameters/ConsoleLog'}
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [address, port]
+              required: [port]
+              description: At least one of private_ip or public_ip. Private is tried first, then public.
               properties:
-                address: {type: string, description: Reachable IPv4 or IPv6 address}
+                private_ip: {type: string}
+                public_ip: {type: string}
                 port: {type: integer, minimum: 1, maximum: 65535}
       responses:
-        '200': {description: SHA256 fingerprint and trust notice}
-        '502': {description: SSH discovery failed}
+        '200': {description: 'SHA256 fingerprint, the IP that answered (address) and trust notice'}
+        '502': {description: SSH discovery failed on every IP}
   /hosts:
     get:
       summary: List hosts without password/private key
@@ -119,6 +123,27 @@ paths:
       responses:
         '200': {description: Removed}
         '409': {description: Host has queued or running jobs}
+  /status:
+    get:
+      summary: Per-host status from the latest metrics jobs, without contacting the hosts
+      description: >-
+        state is online or offline from the newest finished metrics job, checking while one is queued or
+        running, unknown when none is retained. metrics and seen are the latest successful reading.
+        Secrets are omitted. Queue a metrics job to refresh.
+      responses:
+        '200': {description: 'Array of {host, state, checked, error, metrics, seen, pending, servers, servers_seen, agent:{node, server, bridge, installed}} sorted by host ID; never secrets'}
+  /versions:
+    get:
+      summary: Supported Minecraft releases of a platform, newest first, for the deploy form
+      description: >-
+        Fetched by the Panel from the platform's public API and cached for an hour. Only plain releases from
+        1.18 (Java 17+) are listed; the VM still resolves and verifies the chosen release at deploy.
+      parameters:
+        - {name: platform, in: query, required: true, schema: {type: string, enum: [paper, purpur, fabric, vanilla]}}
+      responses:
+        '200': {description: '{platform, versions}'}
+        '400': {description: Unsupported platform}
+        '502': {description: Platform API unreachable or unreadable}
   /jobs:
     get:
       summary: Latest 100 jobs, newest first; input omitted
@@ -142,6 +167,7 @@ paths:
         - backups: {server}
         - restore: {server, backup:filename, confirm:server-id}
         - r2-restore: {server, key:object-key, sha256:original-hash, confirm:server-id}
+        - agent-install: {server, restart?:bool} installs mcm-agent (127.0.0.1:9081, mTLS) for that Fleet server and registers node <host>-<server>; one agent per VM. Binary, certificates and token are added by the Panel at dispatch and never stored in the job. The Paper bridge is installed for Paper 1.21.x; restart:true restarts the server to load it
         - dns: {zone:zone-id, name, type:A|AAAA|CNAME|SRV, content, data:SRV-object, record_id:optional, web:boolean}
         - r2-list: {}
         - r2-download: {key:managed-object-key}
@@ -161,7 +187,7 @@ paths:
                 host: {type: string}
                 action:
                   type: string
-                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, dns, r2-list, r2-download]
+                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, agent-install, dns, r2-list, r2-download]
                 input: {type: object, additionalProperties: true}
       responses:
         '202': {description: Queued job; poll /jobs/id}
@@ -297,12 +323,16 @@ components:
   schemas:
     Host:
       type: object
-      required: [id, address, port, user, fingerprint]
+      required: [id, port, user, fingerprint]
+      description: >-
+        At least one of private_ip, public_ip or address. Every SSH connection tries private_ip, then
+        public_ip, then address. It moves on only when an IP is unreachable or presents a different host key.
+        An authentication failure after the pinned key matched is final.
       properties:
         id: {type: string, pattern: '^[a-z][a-z0-9-]{0,31}$'}
-        address: {type: string, description: Explicit reachable IP; no hostname/shell input}
-        public_ip: {type: string}
-        private_ip: {type: string}
+        private_ip: {type: string, description: Tried first}
+        public_ip: {type: string, description: Tried when the private IP fails}
+        address: {type: string, deprecated: true, description: Legacy explicit IP; tried last}
         port: {type: integer, minimum: 1, maximum: 65535}
         user: {type: string}
         fingerprint: {type: string, description: Confirmed SSH SHA256 fingerprint}

@@ -63,16 +63,25 @@ func TestSSHHostPinningAndInputFraming(t *testing.T) {
 		}
 	}()
 	port, _ := strconv.Atoi(strings.Split(listener.Addr().String(), ":")[1])
-	h := Host{Address: "127.0.0.1", Port: port, User: "root", Password: "secret", Fingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
+	// Nothing listens on the "private" 127.0.0.2, so both discovery and execution fall back to "public".
+	h := Host{PrivateIP: "127.0.0.2", PublicIP: "127.0.0.1", Port: port, User: "root", Password: "secret", Fingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	discovered, e := Discover(ctx, h)
-	if e != nil || discovered != h.Fingerprint {
-		t.Fatal("discovery", e)
+	var console []string
+	discovered, addr, e := Discover(withLog(ctx, func(s string) { console = append(console, s) }), h)
+	if e != nil || discovered != h.Fingerprint || addr != "127.0.0.1" {
+		t.Fatal("discovery", addr, e)
 	}
-	result, e := (SSHRunner{}).Run(ctx, h, map[string]any{"action": "metrics"})
+	if text := strings.Join(console, "\n"); !strings.Contains(text, "127.0.0.2:") || !strings.Contains(text, "ลอง IP ถัดไป") || !strings.Contains(text, "127.0.0.1:") {
+		t.Fatal("discovery fallback not logged:", text)
+	}
+	console = nil
+	result, e := (SSHRunner{}).Run(withLog(ctx, func(s string) { console = append(console, s) }), h, map[string]any{"action": "metrics"})
 	if e != nil || !json.Valid(result) {
 		t.Fatal(string(result), e)
+	}
+	if text := strings.Join(console, "\n"); !strings.Contains(text, "127.0.0.2:") || !strings.Contains(text, "ลอง IP ถัดไป") || !strings.Contains(text, "127.0.0.1: host key ตรงกับ") {
+		t.Fatal("fallback not logged:", text)
 	}
 	if input := <-seen; !strings.HasPrefix(input, "MCM_INPUT_V1\n") || strings.Contains(input, "secret") {
 		t.Fatal("bad input frame", input)

@@ -201,7 +201,7 @@ func (s *server) accountAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"user": u, "needs_setup": !done})
 		return
 	}
-	open := path == "/v1/auth/bootstrap" || path == "/v1/auth/login"
+	open := path == "/v1/auth/bootstrap" || path == "/v1/auth/login" || path == "/v1/auth/reset"
 	if !open && u == nil {
 		http.Error(w, "login required", 401)
 		return
@@ -257,10 +257,22 @@ func (s *server) accountAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			token, err = s.accounts.Bootstrap(ctx, in.Username, in.Password)
 			status = 201
+		} else if path == "/v1/auth/reset" {
+			// Recovery with the bootstrap admin key; no session is issued, the user logs in next.
+			ev.KeyID = "admin-key"
+			if validID.MatchString(strings.ToLower(in.Username)) {
+				ev.Action += " " + strings.ToLower(in.Username)
+			}
+			if !s.bootstrapKey(in.Key) {
+				err = accounts.ErrDenied
+				break
+			}
+			err = s.accounts.ResetPassword(ctx, in.Username, in.Password)
+			result = map[string]bool{"reset": true}
 		} else {
 			token, err = s.accounts.Login(ctx, in.Username, in.Password)
 		}
-		if err == nil {
+		if err == nil && path != "/v1/auth/reset" {
 			ev.KeyID = "user:" + strings.ToLower(strings.TrimSpace(in.Username))
 		}
 	case path == "/v1/auth/logout" && r.Method == "POST":

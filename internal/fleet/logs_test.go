@@ -3,6 +3,8 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -79,5 +81,26 @@ func TestEnrollmentConsoleIsScopedToActor(t *testing.T) {
 	}
 	if other := readLog(t, s, "enroll-0123456789abcdef", "0", "other"); len(other.Lines) != 0 || other.Status != "waiting" {
 		t.Fatal(other)
+	}
+}
+
+func TestDiscoveryConsoleReportsEveryAttempt(t *testing.T) {
+	s, _ := fixture(t)
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close() // nothing listens: discovery must fail on every IP and say so
+	w := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"private_ip":"127.0.0.1","public_ip":"127.0.0.3","port":%d}`, port)
+	s.Handle(w, httptest.NewRequest("POST", "/v1/fleet/discover?log=fedcba9876543210", strings.NewReader(body)), "admin")
+	if w.Code != 502 {
+		t.Fatal(w.Code, w.Body)
+	}
+	p := readLog(t, s, "enroll-fedcba9876543210", "0", "admin")
+	text := ""
+	for _, l := range p.Lines {
+		text += l.Text + "\n"
+	}
+	if !p.Done || p.Status != "failed" || !strings.Contains(text, "127.0.0.1: ") || !strings.Contains(text, "ลอง IP ถัดไป") || !strings.Contains(text, "127.0.0.3") {
+		t.Fatal(p.Status, text)
 	}
 }

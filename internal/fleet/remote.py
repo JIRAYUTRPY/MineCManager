@@ -1,13 +1,17 @@
 """Fixed SSH control program. User data arrives on stdin, never in shell code.
 All actions require root/sudo and are serialized on the target VM.
 """
-import base64, fcntl, hashlib, http.client, json, os, pathlib, pwd, re, shutil
+import base64, fcntl, grp, hashlib, http.client, json, os, pathlib, platform, pwd, re, shutil
 import socket, stat, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request, uuid, selectors, signal
 
 BASE = pathlib.Path('/srv/minecmanager')
 STATE = pathlib.Path('/var/lib/minecmanager')
 UNITS = pathlib.Path('/etc/systemd/system')
 JVMS = pathlib.Path('/usr/lib/jvm')
+AGENT_HOME = pathlib.Path('/opt/minecmanager-agent')
+AGENT_ETC = pathlib.Path('/etc/mcm-agent')
+AGENT_STATE = pathlib.Path('/var/lib/mcm-agent')
+POLKIT = pathlib.Path('/etc/polkit-1/rules.d/50-mcm-fleet-agent.rules')
 UA = 'MineCManager/0.3 (https://github.com/JIRAYUTRPY/MineCManager)'
 
 def log(msg):
@@ -109,18 +113,70 @@ def resolve(platform, version):
     else: raise ValueError('unsupported platform')
     return url, checksum, algorithm, java, build
 
+def service_action(q):
+    service=q['service'];verb=q['verb']
+    if not re.fullmatch(r'[a-zA-Z0-9@_.-]+\.service',service) or service.startswith('-'):raise ValueError('invalid service name')
+    if verb not in ('start','stop','restart','status','logs'):raise ValueError('invalid service action')
+    if verb=='logs':return {'output':run('journalctl','-u',service,'-n','200','--no-pager',timeout=30)}
+    if verb=='status':return {'output':run('systemctl','show',service,'--property=ActiveState,SubState,MainPID,LoadState',timeout=30)}
+    if q.get('confirm')!=service:raise ValueError('confirm service name')
+    # systemctl exits 5 for a unit that does not exist; say so instead of a bare exit code.
+    load=run('systemctl','show',service,'--property=LoadState',timeout=30).strip().removeprefix('LoadState=')
+    if load!='loaded':raise ValueError(service+' is not installed on this VM (LoadState='+(load or 'unknown')+'); deploy the server first or check the service name')
+    managed=re.fullmatch(r'mcm-([a-z][a-z0-9-]{0,31})\.service',service)
+    # Paper crashes and hangs until the stop timeout when told to stop before it is Done.
+    if managed and verb in ('stop','restart') and still_starting(service):
+        raise ValueError(service+' is still starting; wait until Minecraft logs Done, then try again')
+    if managed and verb=='start' and run_done(service):
+        log(service+' ทำงานอยู่แล้วและพร้อมใช้งาน');return {'output':'already running'}
+    output=run('systemctl',verb,service,live=True)
+    if managed and verb in ('start','restart'):
+        ready=follow_journal(managed.group(1))
+        log('Minecraft พร้อมใช้งาน' if ready else 'ยังไม่พบข้อความ Done; ตรวจ logs ของ service ต่อ')
+        return {'output':output,'ready':ready}
+    return {'output':output}
+
 def metrics():
     mem = {x.split(':')[0]: int(x.split()[1])*1024 for x in pathlib.Path('/proc/meminfo').read_text().splitlines()}
     disk = shutil.disk_usage('/')
     def cpu():
         v = list(map(int, pathlib.Path('/proc/stat').read_text().splitlines()[0].split()[1:9])); return sum(v), v[3]+v[4]
     a, idle = cpu(); time.sleep(.2); b, idle2 = cpu()
-    return dict(os=pathlib.Path('/etc/os-release').read_text(), cpu_count=os.cpu_count(), cpu_percent=round(100*(1-(idle2-idle)/max(1,b-a)),1), ram_total=mem['MemTotal'], ram_available=mem['MemAvailable'], disk_total=disk.total, disk_free=disk.free, uptime_seconds=float(pathlib.Path('/proc/uptime').read_text().split()[0]))
+    return dict(os=pathlib.Path('/etc/os-release').read_text(), cpu_count=os.cpu_count(), cpu_percent=round(100*(1-(idle2-idle)/max(1,b-a)),1), ram_total=mem['MemTotal'], ram_available=mem['MemAvailable'], disk_total=disk.total, disk_free=disk.free, uptime_seconds=float(pathlib.Path('/proc/uptime').read_text().split()[0]), arch=platform.machine())
+
+def server_list():
+    """Managed servers recorded at deploy, sorted by ID, with whether each unit is active now."""
+    d=STATE/'servers'
+    return [json.loads(p.read_text())|{'active':active(p.stem)} for p in sorted(d.glob('*.json'))] if d.is_dir() else []
+
+DONE=re.compile(r'Done \([0-9.,]+s\)!')
+STARTING_GRACE=300  # a run that has not logged Done after this long is treated as stuck, not starting
+
+def unit_show(u, prop):
+    return subprocess.run(['systemctl','show','--property='+prop,'--value',u],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=30).stdout.decode(errors='replace').strip()
+
+def run_done(u):
+    """True while the unit is active and its current run has logged Minecraft's Done line."""
+    # A stopped unit keeps its last InvocationID, whose journal still holds the old Done line.
+    if unit_show(u,'ActiveState')!='active': return False
+    inv=unit_show(u,'InvocationID')
+    if not inv: return False
+    out=subprocess.run(['journalctl','_SYSTEMD_INVOCATION_ID='+inv,'-o','cat','--no-pager','--grep',DONE.pattern],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=60).stdout
+    return bool(DONE.search(out.decode(errors='replace')))
+
+def still_starting(u):
+    """An active Minecraft unit that has not reached Done within STARTING_GRACE seconds of starting."""
+    if unit_show(u,'ActiveState')!='active' or run_done(u): return False
+    since=int(unit_show(u,'ActiveEnterTimestampMonotonic') or 0)/1e6
+    return since>0 and time.monotonic()-since<STARTING_GRACE
 
 def follow_journal(sid, timeout=300):
-    """Stream the new service journal until Minecraft reports Done, the unit fails, or timeout."""
+    """Stream the current run's journal until Minecraft reports Done, the unit fails, or timeout."""
     log('รอ Minecraft เริ่มทำงาน (แสดง journal สูงสุด '+str(timeout)+' วินาที)')
-    p=subprocess.Popen(['journalctl','-u',unit(sid),'-f','-n','50','-o','cat','--no-pager'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+    # Follow only this run (invocation), so a Done line from an earlier run never counts.
+    inv=unit_show(unit(sid),'InvocationID')
+    scope=['_SYSTEMD_INVOCATION_ID='+inv,'-n','all'] if inv else ['-u',unit(sid),'-n','50']
+    p=subprocess.Popen(['journalctl',*scope,'-f','-o','cat','--no-pager'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
     selector=selectors.DefaultSelector();selector.register(p.stdout,selectors.EVENT_READ)
     deadline=time.monotonic()+timeout;pending=b'';checked=time.monotonic()
     try:
@@ -132,7 +188,7 @@ def follow_journal(sid, timeout=300):
                 for line in lines:
                     text=line.decode(errors='replace')
                     if text.strip(): log('['+sid+'] '+text)
-                    if re.search(r'Done \([0-9.,]+s\)!',text): return True
+                    if DONE.search(text): return True
             if time.monotonic()-checked>5:
                 checked=time.monotonic()
                 if subprocess.run(['systemctl','is-failed','--quiet',unit(sid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
@@ -142,6 +198,95 @@ def follow_journal(sid, timeout=300):
         selector.close()
         if p.poll() is None: os.killpg(p.pid,signal.SIGKILL);p.wait()
         p.stdout.close()
+
+def read_env(path):
+    path=pathlib.Path(path)
+    return dict(l.split('=',1) for l in path.read_text().splitlines() if '=' in l) if path.exists() else {}
+
+def owned(path, mode, user='root', group='root'):
+    os.chown(path, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid); os.chmod(path, mode)
+
+def ensure_polkit():
+    """The unprivileged agent controls its game unit through a polkit rule; minimal images lack polkitd."""
+    if any(pathlib.Path(p).exists() for p in ('/usr/lib/polkit-1/polkitd','/usr/libexec/polkitd')): return
+    log('ติดตั้ง polkitd (จำเป็นให้ agent สั่ง start/stop server ได้)')
+    run('apt-get','update',live=True);run('env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','polkitd',live=True)
+
+def agent_install(q):
+    """Install mcm-agent for one Fleet server: loopback 127.0.0.1:9081 only, mutual TLS, reached by
+    the Panel through SSH. Credentials arrive on stdin and are never logged. Safe to repeat."""
+    sid=ident(q.get('server')); record=STATE/'servers'/(sid+'.json')
+    if not record.exists(): raise ValueError('server '+sid+' is not installed on this VM')
+    meta=json.loads(record.read_text()); root=pathlib.Path(meta['path'])
+    current=read_env(AGENT_ETC/'agent.env')
+    if current.get('MCM_SYSTEMD_UNIT') not in (None, unit(sid)): raise ValueError('this VM agent already manages '+current['MCM_SYSTEMD_UNIT']+'; one agent per VM')
+    blob=base64.b64decode(q.get('agent',''),validate=True)
+    if hashlib.sha256(blob).hexdigest()!=q.get('agent_sha256'): raise ValueError('agent binary checksum mismatch')
+    if not re.fullmatch(r'[a-f0-9]{64}',str(q.get('token',''))): raise ValueError('invalid agent token')
+    for k in ('ca_pem','cert_pem','key_pem'):
+        if not str(q.get(k,'')).startswith('-----BEGIN '): raise ValueError('invalid agent certificate')
+    jar=None
+    if q.get('bridge'):
+        jar=base64.b64decode(q['bridge'],validate=True)
+        if hashlib.sha256(jar).hexdigest()!=q.get('bridge_sha256'): raise ValueError('bridge checksum mismatch')
+    try: pwd.getpwnam('mcm-agent')
+    except KeyError: log('สร้างผู้ใช้ระบบ mcm-agent');run('useradd','--system','--user-group','--home-dir',str(AGENT_STATE),'--no-create-home','--shell','/usr/sbin/nologin','mcm-agent')
+    log('ติดตั้ง mcm-agent ('+str(round(len(blob)/1048576,1))+' MiB · sha256 ตรวจแล้ว)')
+    AGENT_HOME.mkdir(mode=0o755,exist_ok=True);atomic(AGENT_HOME/'mcm-agent',blob,0o755)
+    AGENT_STATE.mkdir(mode=0o700,exist_ok=True);owned(AGENT_STATE,0o700,'mcm-agent','mcm-agent')
+    tls=AGENT_ETC/'tls';tls.mkdir(mode=0o750,parents=True,exist_ok=True);owned(AGENT_ETC,0o755);owned(tls,0o750,'root','mcm-agent')
+    log('เขียน certificate และ token ของ agent (ไม่แสดงค่า)')
+    for name,k in (('ca.pem','ca_pem'),('cert.pem','cert_pem'),('key.pem','key_pem')):
+        atomic(tls/name,q[k].encode(),0o640);owned(tls/name,0o640,'root','mcm-agent')
+    paper=read_env(AGENT_ETC/'paper.env').get('MCM_PAPER_TOKEN') or os.urandom(32).hex()
+    atomic(AGENT_ETC/'paper.env',('MCM_PAPER_TOKEN='+paper+'\n').encode(),0o600)
+    env={'MCM_AGENT_TOKEN':q['token'],'MCM_AGENT_ADDR':'127.0.0.1:9081','MCM_SERVER_ROOT':str(root),'MCM_SYSTEMD_UNIT':unit(sid),
+         'MCM_STATE_ROOT':str(AGENT_STATE),'MCM_SERVER_CERT':str(tls/'cert.pem'),'MCM_SERVER_KEY':str(tls/'key.pem'),'MCM_CA_CERT':str(tls/'ca.pem')}
+    atomic(AGENT_ETC/'agent.env',''.join(k+'='+v+'\n' for k,v in env.items()).encode(),0o600)
+    ensure_polkit()
+    log('เขียน systemd unit mcm-agent.service และ polkit rule สำหรับ '+unit(sid))
+    service=('[Unit]\nDescription=MineCManager agent for '+sid+'\nAfter=network.target\n[Service]\nUser=mcm-agent\nGroup=mcm-agent\n'
+             'EnvironmentFile='+str(AGENT_ETC/'agent.env')+'\nEnvironmentFile='+str(AGENT_ETC/'paper.env')+'\nSupplementaryGroups=mcm-game\n'
+             'ReadWritePaths='+str(AGENT_STATE)+'\nReadWritePaths='+str(BASE)+'\nExecStart='+str(AGENT_HOME/'mcm-agent')+'\n'
+             'Restart=on-failure\nRestartSec=3\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\nUMask=0027\n[Install]\nWantedBy=multi-user.target\n')
+    atomic(UNITS/'mcm-agent.service',service.encode(),0o644)
+    rule=('// Managed by MineCManager Fleet\npolkit.addRule(function(action, subject) {\n'
+          '    if (subject.user === "mcm-agent" && action.id === "org.freedesktop.systemd1.manage-units" &&\n'
+          '        action.lookup("unit") === "'+unit(sid)+'" &&\n'
+          '        ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0) return polkit.Result.YES;\n});\n')
+    POLKIT.parent.mkdir(parents=True,exist_ok=True);atomic(POLKIT,rule.encode(),0o644)
+    # The agent (group mcm-game) edits plugins and configs and restores by renaming the server root:
+    # make the tree group-writable with setgid directories, and keep files the server creates that way.
+    game=pwd.getpwnam('mcm-game')
+    log('ให้กลุ่ม mcm-game แก้ไฟล์ของ '+sid+' ได้ (g+w, setgid) เพื่อให้ agent จัดการ plugin / config / restore')
+    for dirpath,dirs,files in os.walk(root):
+        os.chmod(dirpath,stat.S_IMODE(os.lstat(dirpath).st_mode)|0o2070)
+        for f in files:
+            fp=os.path.join(dirpath,f)
+            if not os.path.islink(fp): os.chmod(fp,stat.S_IMODE(os.lstat(fp).st_mode)|0o060)
+    os.chown(BASE,0,game.pw_gid);os.chmod(BASE,0o775)
+    drop=UNITS/(unit(sid)+'.d');drop.mkdir(mode=0o755,exist_ok=True)
+    atomic(drop/'50-mcm-bridge.conf',('[Service]\nEnvironmentFile='+str(AGENT_ETC/'paper.env')+'\nUMask=0007\n').encode(),0o644)
+    bridge_note=None
+    if jar:
+        plugins=root/'plugins';plugins.mkdir(mode=0o2770,exist_ok=True)
+        os.chown(plugins,game.pw_uid,game.pw_gid);os.chmod(plugins,0o2770)
+        atomic(plugins/'MineCManagerBridge.jar',jar,0o660);os.chown(plugins/'MineCManagerBridge.jar',game.pw_uid,game.pw_gid)
+        log('ติดตั้ง Paper bridge ลงใน plugins/')
+        bridge_note='restart the server to load the bridge'
+    run('systemctl','daemon-reload',live=True);run('systemctl','enable','mcm-agent.service',live=True);run('systemctl','restart','mcm-agent.service',live=True)
+    deadline=time.monotonic()+30
+    while True:
+        try:
+            with socket.create_connection(('127.0.0.1',9081),timeout=2): break
+        except OSError:
+            if time.monotonic()>deadline: raise ValueError('mcm-agent did not start listening on 127.0.0.1:9081; inspect: journalctl -u mcm-agent')
+            time.sleep(1)
+    log('mcm-agent ทำงานที่ 127.0.0.1:9081 (mTLS)')
+    if jar and q.get('restart') is True and active(sid):
+        log('รีสตาร์ต '+unit(sid)+' เพื่อโหลด Paper bridge');run('systemctl','restart',unit(sid),live=True)
+        bridge_note='bridge loaded' if follow_journal(sid) else 'server restarted; inspect logs for Done'
+    return {'agent':'running','server':sid,'listen':'127.0.0.1:9081','bridge':bool(jar),'note':bridge_note or ''}
 
 def deploy(q):
     sid = ident(q['server']); root = BASE / sid; port = int(q['port']); ram = int(q['ram_mb'])
@@ -308,28 +453,23 @@ def main(q):
     if os.geteuid()!=0: raise ValueError('root or sudo access required')
     log('โปรแกรมควบคุมทำงานบน '+socket.gethostname()+' · action '+str(q.get('action')))
     if q['action'] == 'metrics':
-        return metrics()
+        # Read-only, so no control lock: the dashboard gets usage and installed servers in one call.
+        return metrics()|{'servers':server_list()}
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     with open(STATE/'control.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         for d in ('servers','file-history','backups'): (STATE/d).mkdir(mode=0o700,exist_ok=True)
         action=q['action']
-        if action=='servers':return {'servers':[json.loads(p.read_text())|{'active':active(p.stem)} for p in (STATE/'servers').glob('*.json')]}
+        if action=='servers':return {'servers':server_list()}
         if action=='deploy':return deploy(q)
+        if action=='agent-install':return agent_install(q)
         if action in ('files','read','write'):return file_action(q)
         if action=='backup':return backup(q)
         if action=='restore':return restore(q)
         if action=='r2-restore':return import_r2(q)
         if action=='backups':
             sid=ident(q['server']);return {'backups':[{'name':p.name,'bytes':p.stat().st_size} for p in (STATE/'backups'/sid).glob('*.tar.gz')]}
-        if action=='service':
-            service=q['service'];verb=q['verb']
-            if not re.fullmatch(r'[a-zA-Z0-9@_.-]+\.service',service) or service.startswith('-'):raise ValueError('invalid service name')
-            if verb not in ('start','stop','restart','status','logs'):raise ValueError('invalid service action')
-            if verb=='logs':return {'output':run('journalctl','-u',service,'-n','200','--no-pager',timeout=30)}
-            if verb=='status':return {'output':run('systemctl','show',service,'--property=ActiveState,SubState,MainPID,LoadState',timeout=30)}
-            if q.get('confirm')!=service:raise ValueError('confirm service name')
-            log('systemctl '+verb+' '+service);return {'output':run('systemctl',verb,service)}
+        if action=='service':return service_action(q)
         if action=='command':
             command=q.get('command','')
             if not command or len(command)>8192 or q.get('confirm')!='ROOT':raise ValueError('explicit ROOT confirmation required')

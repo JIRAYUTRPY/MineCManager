@@ -4,17 +4,19 @@
 <script defer src="/assets/app.js"></script>
 {{if eq .Page.Group "Fleet"}}<script defer src="/assets/fleet.js"></script>{{end}}
 {{if or (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "audit") (eq .Page.ID "registrations")}}<script defer src="/assets/nodes.js"></script>{{end}}
-{{if or (eq .Page.ID "roles") (eq .Page.ID "users")}}<script defer src="/assets/manage.js"></script>{{end}}</head>
+{{if or (eq .Page.ID "roles") (eq .Page.ID "users")}}<script defer src="/assets/manage.js"></script>{{end}}
+{{if and (eq .Page.ID "overview") .User (.User.Has "admin:fleet")}}<script defer src="/assets/dashboard.js"></script>{{end}}
+{{if and (eq .Page.ID "nodes") .User (.User.Has "admin:fleet")}}<script defer src="/assets/servers.js"></script>{{end}}</head>
 <body data-page="{{.Page.ID}}" data-fields="{{.Page.Fields}}" data-next="{{.Next}}">
-{{if .User}}<div class="shell"><aside><a class="brand" href="/">MineCManager</a><nav aria-label="เมนูหลัก">{{range .Groups}}
-<div class="nav-group"><p>{{.Title}}</p>{{range .Pages}}<a href="{{.Path}}" {{if eq .ID $.Page.ID}}aria-current="page"{{end}}>{{.Title}}</a>{{end}}</div>{{end}}</nav>
-<div class="identity"><a href="/account">{{.User.Name}}</a><small>{{.User.Role}}</small><button id="logout" type="button">ออกจากระบบ</button></div></aside>
-<main><header><span>{{.Page.Group}}</span><h1>{{.Page.Title}}</h1></header><div id="message" role="status"></div>
+{{if .User}}<div class="shell"><aside><a class="brand" href="/"><span class="logo" aria-hidden="true">M</span>MineCManager</a><nav aria-label="เมนูหลัก">{{range .Groups}}
+<div class="nav-group"><p>{{template "navIcon" .Title}}{{.Title}}</p>{{range .Pages}}<a href="{{.Path}}" {{if eq .ID $.Page.ID}}aria-current="page"{{end}}>{{.Title}}</a>{{end}}</div>{{end}}</nav>
+<div class="identity"><span class="avatar" aria-hidden="true">{{slice .User.Name 0 1}}</span><div><a href="/account">{{.User.Name}}</a><small>{{.User.Role}}</small></div><button id="logout" type="button" class="ghost">ออกจากระบบ</button></div></aside>
+<main><header class="page-head"><span class="crumb">{{.Page.Group}}</span><h1>{{.Page.Title}}</h1></header><div id="message" role="status"></div>
 <div id="pageState" hidden>{{range $k,$v:=.Preferences}}<input data-field="{{$k}}" value="{{$v}}">{{end}}</div>
 {{.Body}}
-{{if or (eq .Page.Group "Fleet") (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "registrations") (eq .Page.ID "audit")}}<section class="output"><h2>ผลลัพธ์</h2><pre id="output" aria-live="polite"></pre></section>{{end}}
+{{if or (eq .Page.Group "Fleet") (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "registrations") (eq .Page.ID "audit")}}<details class="output"{{if ne (index .Settings "showOutput") "off"}} open{{end}}><summary><h2>ผลลัพธ์</h2><small id="outputNew" hidden>มีข้อมูลใหม่</small></summary><pre id="output" aria-live="polite"></pre></details>{{end}}
 </main></div>
-{{else}}<main class="auth"><div class="brand">MineCManager</div><section><h1>{{.Page.Title}}</h1>{{.Body}}<p id="message" role="status"></p></section></main>{{end}}
+{{else}}<main class="auth"><div class="brand"><span class="logo" aria-hidden="true">M</span>MineCManager</div><section><h1>{{.Page.Title}}</h1>{{.Body}}<p id="message" role="status"></p></section></main>{{end}}
 </body></html>{{end}}
 
 {{define "setup"}}<p>ใช้ admin key ของ Panel ยืนยันตัวตนครั้งแรก แล้วตั้งชื่อผู้ใช้และรหัสผ่านสำหรับเข้าเว็บ</p>
@@ -24,12 +26,26 @@
 <button class="primary" type="submit">สร้างบัญชีผู้ดูแล</button></form>{{end}}
 {{define "login"}}<form id="authForm"><label>ชื่อผู้ใช้<input id="username" required autocomplete="username"></label>
 <label>รหัสผ่าน<input id="password" type="password" required autocomplete="current-password"></label>
-<button class="primary" type="submit">เข้าสู่ระบบ</button></form>{{end}}
-{{define "account"}}<section><p>ชื่อผู้ใช้ <strong>{{.User.Name}}</strong> · บทบาท <strong>{{.User.Role}}</strong></p>
-<form id="passwordForm"><h2>เปลี่ยนรหัสผ่าน</h2><label>รหัสผ่านปัจจุบัน<input type="password" id="oldPassword" required autocomplete="current-password"></label>
-<label>รหัสผ่านใหม่อย่างน้อย 12 ตัวอักษร<input id="newPassword" type="password" required minlength="12" autocomplete="new-password"></label>
-<button class="primary">บันทึกและเข้าสู่ระบบใหม่</button></form></section>{{end}}
-{{define "overview"}}<p>เข้าสู่ระบบในชื่อ <strong>{{.User.Name}}</strong> ด้วยบทบาท <strong>{{.User.Role}}</strong></p>
-<div class="cards">{{range .Groups}}{{if ne .Title "Panel"}}<section><h2>{{.Title}}</h2>{{range .Pages}}<a class="feature" href="{{.Path}}">{{.Title}} <span aria-hidden="true">→</span></a>{{end}}</section>{{end}}{{end}}</div>{{end}}
+<button class="primary" type="submit">เข้าสู่ระบบ</button></form>
+<p class="auth-foot"><a href="/reset-password">ลืมรหัสผ่าน? รีเซ็ตด้วย admin key</a></p>{{end}}
+{{define "reset-password"}}<p>ใช้ admin key ของ Panel ตั้งรหัสผ่านใหม่ให้บัญชีใดก็ได้ (รวมถึงผู้ดูแล) ทุก session เดิมของบัญชีนั้นจะถูกออกจากระบบ</p>
+<p class="hint">อ่าน admin key บนเครื่อง Panel: <code>docker compose exec panel cat /data/admin-key.txt</code> หรือ <code>sudo cat /var/lib/mcm-managed-panel/admin-key.txt</code></p>
+<form id="authForm"><label>Admin key<input id="bootstrapKey" type="password" required autocomplete="off"></label>
+<label>ชื่อผู้ใช้<input id="username" required autocomplete="username"></label>
+<label>รหัสผ่านใหม่อย่างน้อย 12 ตัวอักษร<input id="password" type="password" required minlength="12" autocomplete="new-password"></label>
+<button class="primary" type="submit">ตั้งรหัสผ่านใหม่และเข้าสู่ระบบ</button></form>
+<p class="auth-foot"><a href="/login">กลับไปหน้าเข้าสู่ระบบ</a></p>{{end}}
+{{define "account"}}<section><div class="card-head"><h2>ข้อมูลบัญชี</h2></div><p>ชื่อผู้ใช้ <strong>{{.User.Name}}</strong> · บทบาท <strong>{{.User.Role}}</strong></p></section>
+<section><div class="card-head"><h2>การแสดงผล</h2><p class="hint">บันทึกอัตโนมัติ มีผลเมื่อเปิดหน้าถัดไป</p></div>
+<label>กล่อง “ผลลัพธ์” (ข้อมูลดิบ JSON) ท้ายหน้า Fleet / Minecraft / ผู้ดูแล <select id="showOutput"><option value="on">กางไว้</option><option value="off">พับไว้ (กดหัวกล่องเพื่อเปิดดู)</option></select></label></section>
+<section><form id="passwordForm"><div class="card-head"><h2>เปลี่ยนรหัสผ่าน</h2><p class="hint">ทุก session ของบัญชีนี้จะออกจากระบบหลังเปลี่ยน</p></div><div class="grid"><label>รหัสผ่านปัจจุบัน<input type="password" id="oldPassword" required autocomplete="current-password"></label>
+<label>รหัสผ่านใหม่อย่างน้อย 12 ตัวอักษร<input id="newPassword" type="password" required minlength="12" autocomplete="new-password"></label></div>
+<div class="toolbar"><button class="primary">บันทึกและเข้าสู่ระบบใหม่</button></div></form></section>{{end}}
+{{define "overview"}}{{if .User.Has "admin:fleet"}}<section id="vmStatus"><div class="vm-head"><h2>สถานะ VM</h2><span id="vmSummary" class="pill"></span><button id="checkAll" type="button">ตรวจสถานะทั้งหมด</button><a class="button ghost" href="/fleet">เพิ่ม / จัดการ VM →</a></div>
+<p id="vmEmpty" class="empty" hidden>ยังไม่มี VM ใน Panel · <a href="/fleet">เพิ่มเครื่องแรก</a></p>
+<div id="vmCards" class="vm-cards" aria-live="polite"></div>
+<p class="hint">สถานะมาจากการอ่าน CPU / RAM / Disk ครั้งล่าสุด เปิดหน้านี้จะตรวจใหม่เฉพาะเครื่องที่ข้อมูลเก่ากว่า 5 นาที</p></section>
+{{else}}<p>เข้าสู่ระบบในชื่อ <strong>{{.User.Name}}</strong> ด้วยบทบาท <strong>{{.User.Role}}</strong> · เลือกเมนูด้านซ้ายเพื่อเริ่มใช้งาน</p>{{end}}{{end}}
 {{define "hostSelect"}}<label>เครื่อง VM <select id="host"></select></label>{{end}}
 {{define "nodeSelect"}}<label>Node {{if .User.Has "nodes:read"}}<select id="node"></select>{{else}}<input id="node" placeholder="Server ID">{{end}}</label>{{end}}
+{{define "navIcon"}}<svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{{if eq . "Panel"}}<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>{{else if eq . "Fleet"}}<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>{{else if eq . "Minecraft"}}<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>{{else if eq . "บัญชี"}}<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>{{else}}<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/>{{end}}</svg>{{end}}

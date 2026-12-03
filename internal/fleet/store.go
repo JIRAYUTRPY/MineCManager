@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -17,7 +18,7 @@ type Host struct {
 	ID          string `json:"id"`
 	PublicIP    string `json:"public_ip"`
 	PrivateIP   string `json:"private_ip"`
-	Address     string `json:"address"`
+	Address     string `json:"address,omitempty"` // legacy explicit IP; tried after private and public
 	Port        int    `json:"port"`
 	User        string `json:"user"`
 	Fingerprint string `json:"fingerprint"`
@@ -56,10 +57,12 @@ type Schedule struct {
 	Actor      string    `json:"actor"`
 }
 type state struct {
-	Hosts     map[string]Host     `json:"hosts"`
-	Jobs      []Job               `json:"jobs"`
-	Schedules map[string]Schedule `json:"schedules"`
-	Cloud     Cloud               `json:"cloud"`
+	Hosts     map[string]Host      `json:"hosts"`
+	Jobs      []Job                `json:"jobs"`
+	Schedules map[string]Schedule  `json:"schedules"`
+	Cloud     Cloud                `json:"cloud"`
+	Agent     AgentAuthority       `json:"agent,omitempty"`  // private CA for Fleet agent nodes
+	Agents    map[string]AgentNode `json:"agents,omitempty"` // by host ID: one agent per VM
 }
 type Store struct {
 	mu     sync.Mutex
@@ -155,6 +158,17 @@ func (s *Store) save() error {
 		s.failed = e
 	}
 	return e
+}
+
+// addresses lists SSH targets in connection order: private, public, then a legacy explicit address.
+func (h Host) addresses() []string {
+	out := []string{}
+	for _, ip := range []string{h.PrivateIP, h.PublicIP, h.Address} {
+		if ip != "" && !slices.Contains(out, ip) {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 func publicHost(h Host) Host { h.Password = ""; h.PrivateKey = ""; return h }
 func publicJob(j Job) Job    { j.Input = nil; j.Log = nil; return j }

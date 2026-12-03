@@ -1,81 +1,102 @@
 {{define "hosts"}}
 <section id="hosts">
-{{template "hostSelect" .}}<button id="metrics">อ่าน CPU / RAM / Disk</button>
-<button id="hostServers">รายการ Minecraft</button>
-<div id="metricsView" class="grid">
-</div>
-<details>
+<div class="card-head"><h2>เครื่องที่ลงทะเบียน</h2><p class="hint">เลือก VM แล้วอ่านทรัพยากรหรือรายการ Minecraft ที่ติดตั้งไว้</p></div>
+<div class="toolbar">{{template "hostSelect" .}}<button id="metrics" class="primary">อ่าน CPU / RAM / Disk</button><button id="hostServers">รายการ Minecraft</button></div>
+<div id="metricsView" class="stat-row"></div>
+<details class="fold">
 <summary>เพิ่ม / เปลี่ยนข้อมูล VM</summary>
 <div class="grid">
 <label>ID <input id="hostID" placeholder="game-01"></label>
-<label>Public IP <input id="publicIP"></label>
-<label>Private IP <input id="privateIP"></label>
-<label>IP ที่ Panel ใช้เชื่อมต่อ <input id="address" placeholder="เลือก IP ที่ Panel เข้าถึงได้"></label>
+<label>Private IP <input id="privateIP" placeholder="ลองเชื่อมต่อก่อน"></label>
+<label>Public IP <input id="publicIP" placeholder="ใช้เมื่อ Private IP เชื่อมต่อไม่ได้"></label>
 <label>SSH port <input id="port" type="number" value="22"></label>
 <label>SSH user <input id="user" value="root"></label>
 </div>
-<button id="discover">อ่าน SSH fingerprint</button>
+<div class="toolbar"><button id="discover">อ่าน SSH fingerprint</button></div>
 <label>Host fingerprint <input id="fingerprint" placeholder="SHA256:..."></label>
-<p>เทียบ fingerprint กับ console ของผู้ให้บริการ VM ก่อนบันทึก: <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256</code></p>
-<label><input id="trust" type="checkbox"> ตรวจสอบ fingerprint ของ VM นี้แล้ว</label>
+<p class="hint">เทียบ fingerprint กับ console ของผู้ให้บริการ VM ก่อนบันทึก: <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256</code></p>
+<div id="credentials" hidden>
+<label class="check"><input id="trust" type="checkbox"> ตรวจสอบ fingerprint ของ VM นี้แล้ว</label>
+<div class="grid">
 <label>SSH password (ใช้กับ sudo ได้ด้วย) <input id="password" type="password" autocomplete="new-password"></label>
+</div>
 <label>หรือ SSH private key (ไม่มี passphrase) <textarea id="privateKey" spellcheck="false"></textarea></label>
-<p>VM ต้องมี Python 3 และ user ต้องเป็น root หรือมี sudo บนเครื่องนั้น Credentials จะถูกเข้ารหัสก่อนบันทึก</p>
-<button id="testHost">ทดสอบการเชื่อมต่อ</button>
-<button id="addHost">ตรวจสอบและบันทึก VM</button>
-<button id="replaceHost">เปลี่ยน credentials / fingerprint</button>
-<button id="deleteHost">นำเครื่องออกจาก Panel</button>
+<p class="hint">VM ต้องมี Python 3 และ user ต้องเป็น root หรือมี sudo บนเครื่องนั้น Credentials จะถูกเข้ารหัสก่อนบันทึก</p>
+<details id="hostMenu" class="menu"><summary>ดำเนินการกับ VM นี้</summary>
+<div role="menu">
+<button id="testHost" role="menuitem">ทดสอบการเชื่อมต่อ</button>
+<button id="addHost" role="menuitem">ตรวจสอบและบันทึก VM</button>
+<button id="replaceHost" role="menuitem">เปลี่ยน credentials / fingerprint</button>
+</div>
+</details>
+</div>
+<p id="credentialsHint" class="hint">อ่าน SSH fingerprint ก่อน (หรือวาง fingerprint ที่ได้จาก VM console) แล้วช่อง password / key จะแสดง</p>
+<div class="danger-zone"><button id="deleteHost" class="danger">นำเครื่องที่เลือกออกจาก Panel</button></div>
 </details>
 </section>
 {{end}}
 
 {{define "minecraft"}}
 <section id="minecraft">
-{{template "hostSelect" .}}
-<div class="grid">
-<label>Server ID <input id="serverID" value="survival"></label>
-<label>Platform <select id="platform"><option value="paper">Paper</option><option value="purpur">Purpur</option><option value="fabric">Fabric</option><option value="vanilla">Vanilla</option></select></label>
-<label>Minecraft release <input id="version" placeholder="เช่น 1.21.11"></label>
-<label>RAM (MiB) <input id="ram" type="number" value="2048"></label>
-<label>Game port <input id="gamePort" type="number" value="25565"></label>
-</div>
-<p>ติดตั้งใน /srv/minecmanager/&lt;server-id&gt; • เลือก Java อัตโนมัติ • ไม่เขียนทับ server เดิม</p>
-<label><input id="eula" type="checkbox"> ฉันอ่านและยอมรับ <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a></label>
-<button id="deploy">ติดตั้งบน VM ที่เลือก</button>
-<p>หลังติดตั้งตรวจ logs ว่ามี “Done” แล้วเปิด TCP game port ใน firewall ของ VM/Cloud ก่อนเชื่อมต่อ</p>
+<div class="vm-head"><h2>Minecraft บน VM นี้</h2><small id="serversSeen"></small><button id="refreshServers" type="button" class="ghost">รีเฟรช</button></div>
+<div class="toolbar">{{template "hostSelect" .}}</div>
+<div class="scroll"><table><thead><tr><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>RAM</th><th>สถานะ</th><th>Agent</th><th></th></tr></thead><tbody id="serverRows"></tbody></table></div>
+<p id="serversEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM นี้ ติดตั้งได้ที่ “ติดตั้ง server ใหม่” ด้านล่าง</p>
+</section>
+<section>
+<div class="card-head"><h2>ควบคุม server</h2><p class="hint">เลือก server จากตารางด้านบนเพื่อกรอก Service ให้อัตโนมัติ · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done</p></div>
 <div class="grid">
 <label>Service <input id="service" value="mcm-survival.service"></label>
 </div>
+<div class="toolbar">
 <button data-verb="status">สถานะ</button>
-<button data-verb="start">เริ่ม</button>
-<button data-verb="stop">หยุด</button>
-<button data-verb="restart">รีสตาร์ต</button>
 <button data-verb="logs">Logs</button>
+<span class="sep"></span>
+<button data-verb="start" class="primary">เริ่ม</button>
+<button data-verb="restart">รีสตาร์ต</button>
+<button data-verb="stop" class="danger">หยุด</button>
+</div>
+</section>
+<section>
+<div class="card-head"><h2>ติดตั้ง server ใหม่</h2><p class="hint">ติดตั้งใน /srv/minecmanager/&lt;server-id&gt; · เลือก Java อัตโนมัติ · ไม่เขียนทับ server เดิม</p></div>
+<div class="grid">
+<label>Server ID <input id="serverID" value="survival"></label>
+<label>Platform <select id="platform"><option value="paper">Paper</option><option value="purpur">Purpur</option><option value="fabric">Fabric</option><option value="vanilla">Vanilla</option></select></label>
+<label>Minecraft release <select id="version"><option value="">กำลังโหลดรายการ…</option></select></label>
+<label>RAM (MiB) <input id="ram" type="number" value="2048"></label>
+<label>Game port <input id="gamePort" type="number" value="25565"></label>
+</div>
+<label class="check"><input id="eula" type="checkbox"> ฉันอ่านและยอมรับ <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a></label>
+<div class="toolbar"><button id="deploy" class="primary">ติดตั้งบน VM ที่เลือก</button></div>
+<p class="hint">หลังติดตั้งเปิด TCP game port ใน firewall ของ VM/Cloud ก่อนเชื่อมต่อ</p>
 </section>
 {{end}}
 
 {{define "files"}}
 <section id="files">
-{{template "hostSelect" .}}
-<p class="warn">สิทธิ์ส่วนนี้ควบคุมเครื่องระดับ root รวมถึงไฟล์ระบบและ services ใช้เฉพาะผู้ดูแล infrastructure</p>
+<div class="card-head"><h2>ไฟล์บน VM</h2><p class="hint">Editor ตรวจ SHA-256 ป้องกันเขียนทับไฟล์ที่เปลี่ยนไปแล้ว การบันทึกไฟล์ระบบไม่ได้ตรวจ syntax หรือ restart service ให้อัตโนมัติ</p></div>
+<p class="callout warn">สิทธิ์ส่วนนี้ควบคุมเครื่องระดับ root รวมถึงไฟล์ระบบและ services ใช้เฉพาะผู้ดูแล infrastructure</p>
+<div class="toolbar">{{template "hostSelect" .}}</div>
 <label>Absolute path <input id="path" value="/srv/minecmanager"></label>
-<button id="listFiles">เปิด directory</button>
-<button id="readFile">อ่านไฟล์ (ไม่เกิน 1 MiB)</button>
+<div class="toolbar"><button id="listFiles">เปิด directory</button><button id="readFile">อ่านไฟล์ (ไม่เกิน 1 MiB)</button></div>
 <textarea id="fileContent" spellcheck="false" aria-label="File content"></textarea>
-<button id="saveFile">บันทึก + เก็บสำเนาเดิม</button>
-<p>Editor ตรวจ SHA-256 ป้องกันเขียนทับไฟล์ที่เปลี่ยนไปแล้ว การบันทึกไฟล์ระบบไม่ได้ตรวจ syntax หรือ restart service ให้อัตโนมัติ</p>
-<details>
+<div class="toolbar"><button id="saveFile" class="primary">บันทึก + เก็บสำเนาเดิม</button></div>
+</section>
+<section>
+<details class="fold">
 <summary>OS command console</summary>
-<p>ใช้จัดการ packages, processes, firewall, permissions และงานไฟล์อื่น ๆ คำสั่งทำงานแบบ non-interactive จำกัด 120 วินาที ระวังการปิด SSH หรือเครือข่ายที่ Panel ใช้อยู่</p>
+<p class="hint">ใช้จัดการ packages, processes, firewall, permissions และงานไฟล์อื่น ๆ คำสั่งทำงานแบบ non-interactive จำกัด 120 วินาที ระวังการปิด SSH หรือเครือข่ายที่ Panel ใช้อยู่</p>
 <textarea id="command" spellcheck="false" placeholder="df -h; free -m; ps aux"></textarea>
-<button id="runCommand">รันคำสั่งระดับ root</button>
+<div class="toolbar"><button id="runCommand" class="danger">รันคำสั่งระดับ root</button></div>
 </details>
 </section>
 {{end}}
 
 {{define "cloud"}}
 <section id="cloud">
-<details>
+<div class="card-head"><h2>การเชื่อมต่อ Cloudflare</h2><p class="hint">DNS token ต้องมี Zone Read / DNS Edit และ R2 credentials ต้องมีสิทธิ์ Object Read &amp; Write ของ bucket</p></div>
+<div class="toolbar"><button id="cloudStatus">ตรวจการตั้งค่า</button></div>
+<details class="fold">
 <summary>ตั้งค่าการเชื่อมต่อ</summary>
 <label>DNS API token <input id="cfToken" type="password" autocomplete="new-password"></label>
 <div class="grid">
@@ -84,11 +105,13 @@
 <label>S3 Access Key ID <input id="accessKey" type="password"></label>
 <label>S3 Secret Access Key <input id="secretKey" type="password"></label>
 </div>
-<p>ใช้ DNS token ที่มี Zone Read / DNS Edit และ R2 credentials ของ bucket สำหรับ Object Read & Write เว้นช่อง secret ว่างเพื่อใช้ค่าเดิม</p>
-<button id="saveCloud">บันทึก Cloudflare</button>
-<button id="cloudStatus">ตรวจการตั้งค่า</button>
+<p class="hint">เว้นช่อง secret ว่างเพื่อใช้ค่าเดิม</p>
+<div class="toolbar"><button id="saveCloud" class="primary">บันทึก Cloudflare</button></div>
 </details>
-<button id="zones">ดู Zones</button>
+</section>
+<section>
+<div class="card-head"><h2>DNS record</h2><p class="hint">Minecraft ใช้ DNS only การสร้าง DNS ไม่ได้เปิด port, ติดตั้ง TLS หรือ proxy TCP ของเกม</p></div>
+<div class="toolbar"><button id="zones">ดู Zones</button></div>
 <div class="grid">
 <label>Zone ID <input id="zone"></label>
 <label>Hostname <input id="dnsName" placeholder="mc.example.com"></label>
@@ -97,62 +120,62 @@
 <label>Record ID (ว่าง = สร้างใหม่) <input id="recordID"></label>
 </div>
 <label>SRV data (JSON เฉพาะ type SRV) <textarea id="srv">{"priority":0,"weight":0,"port":25565,"target":"mc.example.com"}</textarea></label>
-<label><input id="webProxy" type="checkbox"> Hostname นี้ใช้เว็บ HTTP/HTTPS และต้องการ Cloudflare proxy</label>
-<button id="saveDNS">สร้าง / อัปเดต DNS</button>
-<p>Minecraft ใช้ DNS only การสร้าง DNS ไม่ได้เปิด port, ติดตั้ง TLS หรือ proxy TCP ของเกม</p>
+<label class="check"><input id="webProxy" type="checkbox"> Hostname นี้ใช้เว็บ HTTP/HTTPS และต้องการ Cloudflare proxy</label>
+<div class="toolbar"><button id="saveDNS" class="primary">สร้าง / อัปเดต DNS</button></div>
 </section>
 {{end}}
 
 {{define "backup"}}
 <section id="backup">
-{{template "hostSelect" .}}
-<label>Server ID<input id="serverID" value="survival"></label>
-<p>การสำรองจะหยุด server ชั่วคราว แล้วเริ่มกลับหากเดิมเปิดอยู่</p>
-<label><input id="r2" type="checkbox"> อัปโหลดไป Cloudflare R2</label>
+<div class="card-head"><h2>สำรองข้อมูล</h2><p class="hint">การสำรองจะหยุด server ชั่วคราว แล้วเริ่มกลับหากเดิมเปิดอยู่</p></div>
+<div class="toolbar">{{template "hostSelect" .}}</div>
 <div class="grid">
+<label>Server ID<input id="serverID" value="survival"></label>
 <label>เก็บ backup ใน VM (ชุด) <input id="retain" type="number" value="7"></label>
+</div>
+<label class="check"><input id="r2" type="checkbox"> อัปโหลดไป Cloudflare R2</label>
+<div class="toolbar"><button id="backupNow" class="primary">สำรองตอนนี้</button><button id="backups">รายการ backup บน VM</button><button id="r2List">รายการ backup บน R2</button></div>
+</section>
+<section>
+<div class="card-head"><h2>ตั้งเวลาสำรอง</h2><p class="hint">เวลา schedule เป็น UTC และต้องเปิด Panel ไว้ R2 retention ให้กำหนด bucket lifecycle บน Cloudflare จำนวนชุดใช้กับ VM เท่านั้น</p></div>
+<div class="grid">
 <label>Schedule ID <input id="scheduleID" value="daily"></label>
 <label>ทุกกี่ชั่วโมง <input id="hours" type="number" value="24"></label>
 </div>
-<button id="backupNow">สำรองตอนนี้</button>
-<button id="saveSchedule">เปิดใช้งาน schedule</button>
-<button id="schedules">ดู schedules</button>
-<button id="removeSchedule">ลบ schedule</button>
-<p>เวลา schedule เป็น UTC และต้องเปิด Panel ไว้ R2 retention ให้กำหนด bucket lifecycle บน Cloudflare; จำนวนชุดด้านบนใช้กับ VM เท่านั้น</p>
-<button id="backups">รายการ backup บน VM</button>
-<button id="r2List">รายการ backup บน R2</button>
+<div class="toolbar"><button id="saveSchedule" class="primary">เปิดใช้งาน schedule</button><button id="schedules">ดู schedules</button><span class="sep"></span><button id="removeSchedule" class="danger">ลบ schedule</button></div>
+</section>
+<section>
+<div class="card-head"><h2>กู้คืน</h2><p class="hint">ต้องหยุด server ก่อน ระบบตรวจ checksum และเก็บ root เดิมไว้ย้อนกลับ</p></div>
+<div class="grid">
 <label>Backup filename บน VM <input id="backupName"></label>
-<button id="restore">กู้คืน (ต้องหยุด server ก่อน)</button>
 <label>R2 object key <input id="r2Key"></label>
-<button id="r2Download">สร้างลิงก์ดาวน์โหลด 10 นาที</button>
 <label>SHA-256 จากผล backup เดิม <input id="r2SHA"></label>
-<button id="r2Restore">ดาวน์โหลดจาก R2 + กู้คืนบน VM</button>
-<p>ต้องหยุด server ก่อน ระบบตรวจ checksum และเก็บ root เดิมไว้ย้อนกลับ</p>
+</div>
+<div class="toolbar"><button id="r2Download">สร้างลิงก์ดาวน์โหลด 10 นาที</button><span class="sep"></span><button id="restore" class="danger">กู้คืนจาก VM</button><button id="r2Restore" class="danger">ดาวน์โหลดจาก R2 + กู้คืน</button></div>
 </section>
 {{end}}
 
 {{define "updates"}}
 <section id="updates">
+<div class="card-head"><h2>เวอร์ชันของระบบ</h2><p class="hint">ตรวจเวอร์ชันทุก 6 ชั่วโมง ผู้ดูแลเลือกเวลาอัปเดตเอง</p></div>
 <label>เครื่องที่จะอัปเดต <select id="updateTarget"><option value="">Panel</option></select></label>
-  <p id="releaseInfo" role="status">กำลังโหลดสถานะ</p>
-  <div id="composeUpdate" hidden>
-    <p>เปิด Release ที่ต้องการ แล้ว checkout tag นั้นบน Panel VM จากไดเรกทอรี Compose เดิม รัน <code>docker compose up -d --build panel</code> เพื่อใช้ข้อมูลใน volume เดิม</p>
-    <a href="https://github.com/JIRAYUTRPY/MineCManager/releases/latest" target="_blank" rel="noreferrer">ดู GitHub Release ล่าสุด</a>
-  </div>
-  <div id="managedUpdate">
-  <button id="checkRelease">ตรวจ GitHub Releases</button>
-  <button id="applyRelease" disabled>อัปเดต</button>
-  <button id="releaseStatus">โหลดสถานะ</button>
-  <small>ตรวจเวอร์ชันทุก 6 ชั่วโมง ผู้ดูแลเลือกเวลาอัปเดตเอง</small>
-  </div>
+<p id="releaseInfo" class="callout" role="status">กำลังโหลดสถานะ</p>
+<div id="composeUpdate" hidden>
+<p>เปิด Release ที่ต้องการ แล้ว checkout tag นั้นบน Panel VM จากไดเรกทอรี Compose เดิม รัน <code>docker compose up -d --build panel</code> เพื่อใช้ข้อมูลใน volume เดิม</p>
+<a href="https://github.com/JIRAYUTRPY/MineCManager/releases/latest" target="_blank" rel="noreferrer">ดู GitHub Release ล่าสุด</a>
+</div>
+<div id="managedUpdate" class="toolbar">
+<button id="checkRelease">ตรวจ GitHub Releases</button>
+<button id="releaseStatus">โหลดสถานะ</button>
+<button id="applyRelease" class="primary" disabled>อัปเดต</button>
+</div>
 </section>
 {{end}}
 
 {{define "jobs"}}
 <section id="jobs">
-<label>สถานะงาน<select id="jobStatus"><option value="">ทั้งหมด</option><option>queued</option><option>running</option><option>succeeded</option><option>failed</option><option>interrupted</option></select></label>
-<button id="refreshJobs">โหลดสถานะงาน</button>
-<p>ออกจากหน้าเว็บได้ งานยังทำต่อที่ Panel หาก Panel restart งานที่ทำค้างจะเป็น interrupted และไม่รันซ้ำอัตโนมัติ</p>
+<div class="card-head"><h2>งานของ Fleet</h2><p class="hint">ออกจากหน้าเว็บได้ งานยังทำต่อที่ Panel หาก Panel restart งานที่ค้างจะเป็น interrupted และไม่รันซ้ำอัตโนมัติ</p></div>
+<div class="toolbar"><label>สถานะงาน<select id="jobStatus"><option value="">ทั้งหมด</option><option>queued</option><option>running</option><option>succeeded</option><option>failed</option><option>interrupted</option></select></label><button id="refreshJobs">โหลดสถานะงาน</button></div>
 <div class="scroll"><table><thead><tr><th>VM / งาน</th><th>สถานะ</th><th>เวลา</th><th>ผลลัพธ์</th></tr></thead><tbody id="jobRows"></tbody></table>
 </div>
 </section>

@@ -25,7 +25,7 @@ function consoleBox() {
       consoleSeq++;
       box.hidden = true;
     };
-    const anchor = document.querySelector('main section.output');
+    const anchor = document.querySelector('main > .output');
     anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
   }
   box.hidden = false;
@@ -73,7 +73,7 @@ async function hosts() {
     ...rows.map((h) => {
       const o = document.createElement('option');
       o.value = h.id;
-      o.textContent = h.id + ' · ' + h.address;
+      o.textContent = h.id + ' · ' + (h.private_ip || h.public_ip || h.address);
       return o;
     })
   );
@@ -86,13 +86,15 @@ async function jobs() {
   $('jobRows').replaceChildren(
     ...rows.map((j) => {
       const tr = document.createElement('tr');
-      for (const value of [
-        (j.host || 'Cloudflare') + ' / ' + j.action,
-        j.status,
-        new Date(j.created).toLocaleString()
-      ]) {
+      for (const value of [(j.host || 'Cloudflare') + ' / ' + j.action, j.status, new Date(j.created).toLocaleString()]) {
         const td = document.createElement('td');
-        td.textContent = value;
+        if (value === j.status) {
+          const badge = document.createElement('span');
+          badge.className = 'status-badge';
+          badge.dataset.status = j.status;
+          badge.textContent = statusText[j.status] || j.status;
+          td.append(badge);
+        } else td.textContent = value;
         tr.append(td);
       }
       const td = document.createElement('td'),
@@ -116,7 +118,7 @@ async function job(action, input = {}, wait = false) {
   follow(j.id, (j.host || 'Cloudflare') + ' / ' + action);
   await jobs();
   if (!wait) return j;
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 600; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     const s = await api('jobs/' + j.id);
     if (s.status === 'succeeded') {
@@ -219,25 +221,44 @@ bind('applyRelease', async () => {
   const effect = name
     ? 'เกมที่เปิดอยู่จะรีสตาร์ต'
     : 'Panel จะรีสตาร์ตและอาจขัดจังหวะงาน Fleet ที่กำลังทำอยู่';
-  if (!confirm('อัปเดต ' + (name || 'Panel') + ' เป็น ' + target + '? ' + effect)) return;
+  if (!await Panel.ask('อัปเดต ' + (name || 'Panel') + ' เป็น ' + target + '? ' + effect)) return;
   $('applyRelease').disabled = true;
   await refreshRelease({ action: 'apply', version: target }, true);
 });
 
-for (const field of ['address', 'port', 'fingerprint']) {
+for (const field of ['privateIP', 'publicIP', 'port', 'fingerprint']) {
   $(field)?.addEventListener('input', () => {
     $('trust').checked = false;
   });
 }
+// Credentials and the host action menu appear once a fingerprint is present (discovered or pasted).
+function syncCredentials() {
+  const ready = /^SHA256:[A-Za-z0-9+/]{43}$/.test(v('fingerprint'));
+  $('credentials').hidden = !ready;
+  $('credentialsHint').hidden = ready;
+  if (!ready) $('hostMenu').open = false;
+}
+if ($('credentials')) {
+  $('fingerprint').addEventListener('input', syncCredentials);
+  $('hostMenu').addEventListener('click', (e) => {
+    if (e.target.closest('[role=menuitem]')) $('hostMenu').open = false;
+  });
+  document.addEventListener('click', (e) => {
+    if ($('hostMenu').open && !$('hostMenu').contains(e.target)) $('hostMenu').open = false;
+  });
+  syncCredentials();
+}
 bind('discover', async () => {
-  const address = v('address'),
-    port = Number(v('port'));
+  const target = { private_ip: v('privateIP'), public_ip: v('publicIP'), port: Number(v('port')) };
+  if (!target.private_ip && !target.public_ip) throw Error('ใส่ Private IP หรือ Public IP');
   $('trust').checked = false;
-  const result = await api('discover', 'POST', { address, port });
-  if (address !== v('address') || port !== Number(v('port'))) return;
+  const result = await consoled('discover', 'POST', target, 'ดึง SSH fingerprint');
+  if (target.private_ip !== v('privateIP') || target.public_ip !== v('publicIP') || target.port !== Number(v('port')))
+    return;
   $('fingerprint').value = result.fingerprint;
   $('trust').checked = false;
-  show(result.fingerprint);
+  syncCredentials();
+  show({ fingerprint: result.fingerprint, answered_from: result.address });
 });
 
 function hostInput() {
@@ -246,7 +267,6 @@ function hostInput() {
     id: v('hostID'),
     public_ip: v('publicIP'),
     private_ip: v('privateIP'),
-    address: v('address'),
     port: Number(v('port')),
     user: v('user'),
     fingerprint: v('fingerprint'),
@@ -254,17 +274,18 @@ function hostInput() {
     private_key: $('privateKey').value
   };
 }
-// Enrollment is a synchronous request; its console is keyed by a client-chosen random ID.
-function enroll(path, method, input) {
+// Discovery and enrollment are synchronous requests; their console is keyed by a client-chosen random ID.
+function consoled(path, method, input, title) {
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''),
     request = api(path + '?log=' + id, method, input);
-  follow('enroll-' + id, 'เชื่อมต่อ VM ' + input.id, request);
+  follow('enroll-' + id, title, request);
   return request;
 }
+const enroll = (path, method, input) => consoled(path, method, input, 'เชื่อมต่อ VM ' + input.id);
 bind('testHost', async () => {
   const input = hostInput();
   const result = await enroll('hosts/test', 'POST', input);
-  show({ vm: result.id, address: result.address, metrics: result.metrics });
+  show({ vm: result.id, private_ip: result.private_ip, public_ip: result.public_ip, metrics: result.metrics });
 });
 async function saveHost(method) {
   const input = hostInput();
@@ -275,14 +296,14 @@ async function saveHost(method) {
   $('host').value = result.id;
   await Panel.remember('host');
   renderMetrics(result.metrics);
-  show({ vm: result.id, address: result.address, metrics: result.metrics });
+  show({ vm: result.id, private_ip: result.private_ip, public_ip: result.public_ip, metrics: result.metrics });
 }
 bind('addHost', () => saveHost('POST'));
-bind('replaceHost', () => {
-  if (confirm('เปลี่ยนข้อมูลการเชื่อมต่อของ ' + v('hostID') + '?')) return saveHost('PUT');
+bind('replaceHost', async () => {
+  if (await Panel.ask('เปลี่ยนข้อมูลการเชื่อมต่อของ ' + v('hostID') + '?')) return saveHost('PUT');
 });
 bind('deleteHost', async () => {
-  if (confirm('นำ ' + v('host') + ' ออกจาก Panel?')) {
+  if (await Panel.ask('นำ ' + v('host') + ' ออกจาก Panel?')) {
     await api('hosts/' + v('host'), 'DELETE');
     await hosts();
     await Panel.remember('host');
@@ -308,6 +329,36 @@ function renderMetrics(m) {
     })
   );
 }
+// Release picker: newest first from the Panel's cached upstream list. If the Panel cannot reach
+// the platform API, the picker turns into a text box so a release can still be typed.
+let versionSeq = 0;
+async function loadVersions() {
+  if (!$('version')) return;
+  const seq = ++versionSeq;
+  let list;
+  try {
+    list = (await api('versions?platform=' + v('platform'))).versions;
+  } catch {
+    if (seq !== versionSeq || $('version').tagName === 'INPUT') return;
+    const input = document.createElement('input');
+    input.id = 'version';
+    input.placeholder = 'โหลดรายการไม่ได้ พิมพ์เอง เช่น 1.21.11';
+    $('version').replaceWith(input);
+    return;
+  }
+  if (seq !== versionSeq) return;
+  let picker = $('version');
+  if (picker.tagName !== 'SELECT') {
+    picker = document.createElement('select');
+    picker.id = 'version';
+    $('version').replaceWith(picker);
+  }
+  const keep = picker.value;
+  picker.replaceChildren(...list.map((r, i) => new Option(i ? r : r + ' (ล่าสุด)', r)));
+  if (list.includes(keep)) picker.value = keep;
+}
+$('platform')?.addEventListener('change', loadVersions);
+loadVersions();
 async function displayMetrics() {
   const id = v('host');
   const result = await job('metrics', {}, true);
@@ -315,26 +366,98 @@ async function displayMetrics() {
 }
 bind('metrics', displayMetrics);
 bind('hostServers', () => job('servers', {}, true));
-bind('deploy', () => {
+bind('deploy', async () => {
   if (!$('eula').checked) throw Error('ต้องยอมรับ EULA');
-  if (confirm('ติดตั้ง Minecraft บน ' + v('host') + '?'))
-    return job('deploy', {
-      server: v('serverID'),
-      platform: v('platform'),
-      version: v('version'),
-      ram_mb: Number(v('ram')),
-      port: Number(v('gamePort')),
-      eula: true
-    });
+  if (!(await Panel.ask('ติดตั้ง Minecraft บน ' + v('host') + '?'))) return;
+  const sid = v('serverID');
+  await job(
+    'deploy',
+    { server: sid, platform: v('platform'), version: v('version'), ram_mb: Number(v('ram')), port: Number(v('gamePort')), eula: true },
+    true
+  );
+  await loadServers(true, sid);
 });
 document.querySelectorAll('[data-verb]').forEach(
   (b) =>
-    (b.onclick = run(() => {
+    (b.onclick = run(async () => {
       const verb = b.dataset.verb;
-      if (!['logs', 'status'].includes(verb) && !confirm(verb + ' ' + v('service') + '?')) return;
-      return job('service', { service: v('service'), verb, confirm: v('service') }, true);
+      if (!['logs', 'status'].includes(verb) && !(await Panel.ask(verb + ' ' + v('service') + '?'))) return;
+      const result = await job('service', { service: v('service'), verb, confirm: v('service') }, true);
+      if (!['logs', 'status'].includes(verb)) await loadServers(true);
+      return result;
     }))
 );
+// Installed servers: shown from the Panel's last reading (GET /status), refreshed from the VM
+// with a read-only "servers" job when older than a minute or on request.
+const serverUnit = (sid) => 'mcm-' + sid + '.service';
+function pickServer(sid) {
+  $('service').value = serverUnit(sid);
+  for (const tr of $('serverRows').children) tr.setAttribute('aria-selected', String(tr.dataset.server === sid));
+}
+function renderServers(st) {
+  const list = st?.servers || [];
+  $('serverRows').replaceChildren(
+    ...list.map((sv) => {
+      const tr = document.createElement('tr'),
+        pick = document.createElement('button');
+      tr.dataset.server = sv.server;
+      for (const text of [sv.server, sv.platform + ' ' + sv.version, sv.port, sv.ram_mb + ' MiB']) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.append(td);
+      }
+      const state = document.createElement('td');
+      state.className = 'server-state';
+      state.dataset.active = String(sv.active);
+      state.textContent = sv.active ? 'รันอยู่' : 'หยุดอยู่';
+      pick.type = 'button';
+      pick.textContent = 'เลือก';
+      pick.onclick = () => pickServer(sv.server);
+      const td = document.createElement('td');
+      td.append(pick);
+      tr.append(state, Panel.agentCell(st, sv, () => connectAgent(sv)), td);
+      return tr;
+    })
+  );
+  $('serversEmpty').hidden = !st?.servers_seen || list.length > 0;
+  $('serversSeen').textContent = st?.servers_seen ? 'อ่านจาก VM ' + new Date(st.servers_seen).toLocaleTimeString() : '';
+  // Point the controls at an installed server unless one is already chosen.
+  if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
+  else if (list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(v('service').slice(4, -8));
+}
+let serversSeq = 0;
+async function loadServers(refresh = false, select) {
+  if (!$('serverRows') || !v('host')) return;
+  const seq = ++serversSeq,
+    host = v('host'),
+    current = async () => (await api('status')).find((s) => s.host.id === host);
+  let st = await current();
+  if (seq !== serversSeq) return;
+  renderServers(st);
+  if (!refresh && st?.servers_seen && Date.now() - new Date(st.servers_seen) < 60e3) return;
+  $('serversSeen').textContent = 'กำลังอ่านรายการจาก VM…';
+  const j = await api('jobs', 'POST', { host, action: 'servers', input: {} });
+  for (let i = 0; i < 300; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const s = await api('jobs/' + j.id);
+    if (['failed', 'interrupted'].includes(s.status)) throw Error(s.error);
+    if (s.status === 'succeeded') break;
+  }
+  if (seq !== serversSeq) return;
+  st = await current();
+  renderServers(st);
+  if (select && st?.servers?.some((sv) => sv.server === select)) pickServer(select);
+}
+// Agent for a Fleet server: the Panel installs mcm-agent over SSH and registers the node.
+async function connectAgent(sv) {
+  const host = v('host');
+  if (!(await Panel.ask('ติดตั้ง Agent ให้ ' + sv.server + ' บน ' + host + '? Panel จะติดตั้ง mcm-agent ผ่าน SSH (ฟังเฉพาะ 127.0.0.1) แล้วลงทะเบียน node ' + host + '-' + sv.server))) return;
+  const restart = Panel.bridgeFits(sv) && sv.active && (await Panel.ask('รีสตาร์ต ' + sv.server + ' หลังติดตั้งเพื่อโหลด Paper bridge (ใช้กับหน้าผู้เล่นและ inventory)? ผู้เล่นจะหลุดชั่วคราว'));
+  await job('agent-install', { server: sv.server, restart }, true);
+  await loadServers(true);
+}
+bind('refreshServers', () => loadServers(true));
+$('serverRows') && $('host').addEventListener('change', run(() => loadServers()));
 bind('listFiles', () => job('files', { path: v('path') }, true));
 bind('readFile', async () => {
   const target = v('host') + ':' + v('path');
@@ -347,7 +470,7 @@ bind('readFile', async () => {
 });
 bind('saveFile', async () => {
   if (!fileHash || fileTarget !== v('host') + ':' + v('path')) throw Error('อ่านไฟล์นี้ก่อน');
-  if (!confirm('บันทึก ' + v('path') + '?')) return;
+  if (!await Panel.ask('บันทึก ' + v('path') + '?')) return;
   let str = '';
   for (const b of new TextEncoder().encode($('fileContent').value)) str += String.fromCharCode(b);
   const x = await job(
@@ -357,8 +480,8 @@ bind('saveFile', async () => {
   );
   fileHash = x.sha256;
 });
-bind('runCommand', () => {
-  if (prompt('คำสั่งนี้รันระดับ root บน ' + v('host') + ' พิมพ์ ROOT เพื่อยืนยัน') === 'ROOT')
+bind('runCommand', async () => {
+  if (await Panel.askText('คำสั่งนี้รันระดับ root บน ' + v('host') + ' พิมพ์ ROOT เพื่อยืนยัน') === 'ROOT')
     return job('command', { command: $('command').value, confirm: 'ROOT' }, true);
 });
 bind('saveCloud', async () => {
@@ -374,8 +497,8 @@ bind('saveCloud', async () => {
 });
 bind('cloudStatus', async () => show(await api('cloud')));
 bind('zones', async () => show(await api('zones')));
-bind('saveDNS', () => {
-  if (!confirm('เปลี่ยน Cloudflare DNS ของ ' + v('dnsName') + '?')) return;
+bind('saveDNS', async () => {
+  if (!await Panel.ask('เปลี่ยน Cloudflare DNS ของ ' + v('dnsName') + '?')) return;
   return job(
     'dns',
     {
@@ -390,12 +513,12 @@ bind('saveDNS', () => {
     true
   );
 });
-bind('backupNow', () => {
-  if (confirm('หยุด server ชั่วคราวเพื่อสำรอง แล้วเริ่มกลับ?'))
+bind('backupNow', async () => {
+  if (await Panel.ask('หยุด server ชั่วคราวเพื่อสำรอง แล้วเริ่มกลับ?'))
     return job('backup', { server: v('serverID'), retain: Number(v('retain')), r2: $('r2').checked });
 });
 bind('saveSchedule', async () => {
-  if (confirm('เปิด schedule ที่หยุด server ชั่วคราวตามเวลา?'))
+  if (await Panel.ask('เปิด schedule ที่หยุด server ชั่วคราวตามเวลา?'))
     show(
       await api('schedules', 'PUT', {
         id: v('scheduleID'),
@@ -410,25 +533,26 @@ bind('saveSchedule', async () => {
 });
 bind('schedules', async () => show(await api('schedules')));
 bind('removeSchedule', async () => {
-  if (confirm('ลบ schedule นี้?')) show(await api('schedules/' + v('scheduleID'), 'DELETE'));
+  if (await Panel.ask('ลบ schedule นี้?')) show(await api('schedules/' + v('scheduleID'), 'DELETE'));
 });
 bind('backups', () => job('backups', { server: v('serverID') }, true));
-bind('restore', () => {
+bind('restore', async () => {
   const sid = v('serverID');
-  if (prompt('พิมพ์ Server ID เพื่อยืนยัน restore (ต้องหยุด server ก่อน)') === sid)
+  if (await Panel.askText('พิมพ์ Server ID เพื่อยืนยัน restore (ต้องหยุด server ก่อน)') === sid)
     return job('restore', { server: sid, backup: v('backupName'), confirm: sid });
 });
 bind('r2List', () => job('r2-list', {}, true));
 bind('r2Download', () => job('r2-download', { key: v('r2Key') }, true));
-bind('r2Restore', () => {
+bind('r2Restore', async () => {
   const sid = v('serverID');
-  if (prompt('พิมพ์ Server ID เพื่อยืนยัน restore จาก R2') === sid)
+  if (await Panel.askText('พิมพ์ Server ID เพื่อยืนยัน restore จาก R2') === sid)
     return job('r2-restore', { server: sid, key: v('r2Key'), sha256: v('r2SHA'), confirm: sid });
 });
 bind('refreshJobs', jobs);
 $('jobStatus')?.addEventListener('change', run(jobs));
 run(async () => {
   await hosts();
+  await loadServers();
   if ($('jobRows')) {
     await jobs();
     setInterval(() => jobs().catch(() => {}), 5000);

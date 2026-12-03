@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/JIRAYUTRPY/MineCManager/internal/updates"
@@ -77,9 +76,13 @@ func (s *server) nodeUpdate(r *http.Request, id string, q updates.Request) updat
 	if err != nil {
 		return updates.Response{Code: 500, Error: "invalid agent configuration"}
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv(node.TokenEnv))
+	client, token, err := s.nodeAuth(node)
+	if err != nil {
+		return updates.Response{Code: 502, Error: "agent unavailable: " + err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return updates.Response{Code: 502, Error: "agent unavailable; retry status when the service is ready"}
 	}

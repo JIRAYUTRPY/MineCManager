@@ -37,32 +37,40 @@ async function acceptance(page, dir, server) {
 
   await authenticate(page, base, owner, token);
   await page.goto(base + '/fleet');
-  await page.locator('#hosts summary').click();
+  await page.locator('#hosts > details > summary').click();
   await page.locator('#hostID').fill(host);
-  await page.locator('#address').fill('127.0.0.1');
+  // sshd listens only on 127.0.0.1: the private IP is refused, so the Panel must fall back to public.
+  await page.locator('#privateIP').fill('127.0.0.2');
+  await page.locator('#publicIP').fill('127.0.0.1');
   await page.locator('#port').fill('39222');
   await page.locator('#user').fill(os.userInfo().username);
   await page.locator('#discover').click();
   await page.waitForFunction(fp => document.querySelector('#fingerprint').value === fp, fingerprint);
   await page.locator('#trust').check();
   await page.locator('#privateKey').fill(read('unregistered'));
+  await page.locator('#hostMenu summary').click();
   await page.locator('#addHost').click();
-  await page.waitForFunction(() => document.querySelector('#message').textContent.includes('SSH authentication'));
+  await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('SSH authentication'));
+  await page.locator('#modal [value="ok"]').click();
   assert.deepEqual(await fleet('GET', 'hosts'), []);
 
   await page.locator('#privateKey').fill(key);
   await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
   assert.equal(await page.locator('#trust').isChecked(), false);
   await page.locator('#trust').check();
+  await page.locator('#hostMenu summary').click();
   await page.locator('#testHost').click();
-  await page.waitForFunction(() => document.querySelector('#message').textContent.includes('fingerprint mismatch'));
+  await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('fingerprint mismatch'));
+  await page.locator('#modal [value="ok"]').click();
   assert.deepEqual(await fleet('GET', 'hosts'), []);
 
   await page.locator('#fingerprint').fill(fingerprint);
   await page.locator('#trust').check();
+  await page.locator('#hostMenu summary').click();
   await page.locator('#testHost').click();
   await page.waitForFunction(() => document.querySelector('#output').textContent.includes('ram_total'));
   assert.deepEqual(await fleet('GET', 'hosts'), []);
+  await page.locator('#hostMenu summary').click();
   await page.locator('#addHost').click();
   await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('GiB'));
   assert.equal(await page.locator('#privateKey').inputValue(), '');

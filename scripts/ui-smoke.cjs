@@ -9,7 +9,15 @@ const { authenticate, logout, owner } = require('./browser-account.cjs');
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('dialog', (d) => d.accept());
+    // Accept confirmation modals (app.js #modal); an error modal stays open and blocks the next click.
+    await page.addInitScript(() =>
+      new MutationObserver(() => document.querySelector('#modal[open][data-kind="confirm"] [value="ok"]')?.click()).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['open']
+      })
+    );
     await authenticate(page, base, owner, process.env.MCM_UI_KEY);
     const go = async (path) => {
       await page.goto(base + path);
@@ -79,9 +87,21 @@ const { authenticate, logout, owner } = require('./browser-account.cjs');
     await authenticate(page, base);
     await go('/nodes/players');
     assert.equal(await page.locator('#playerUUID').inputValue(), uuid);
+    // Forgotten password: reset the owner with the admin key from the login page, then log in.
+    await logout(page, base);
+    await Promise.all([page.waitForURL(base + '/reset-password'), page.locator('a[href="/reset-password"]').click()]);
+    await page.locator('#bootstrapKey').fill('wrong-key');
+    await page.locator('#username').fill(owner.username);
+    await page.locator('#password').fill('reset-owner-passphrase');
+    await page.locator('#authForm button').click();
+    await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('Admin key'));
+    await page.locator('#modal [value="ok"]').click();
+    await page.locator('#bootstrapKey').fill(process.env.MCM_UI_KEY);
+    await Promise.all([page.waitForURL(base + '/'), page.locator('#authForm button').click()]);
+    assert.equal(await page.locator('.identity a').textContent(), owner.username);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS owner setup, node/config/plugin/inventory flows, custom role, staff login, direct page denial, isolated saved choices, logout and mobile layout'
+      'PASS owner setup, node/config/plugin/inventory flows, custom role, staff login, direct page denial, isolated saved choices, logout, admin-key password reset and mobile layout'
     );
   } finally {
     await browser.close();

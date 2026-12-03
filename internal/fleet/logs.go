@@ -99,6 +99,29 @@ func (s *Service) logAdd(id, text string) {
 
 func (s *Service) logSink(id string) func(string) { return func(t string) { s.logAdd(id, t) } }
 
+// startConsole opens the console of a synchronous request when the client asked for one with
+// ?log=<random id>. It returns the log ID ("" when none) for finishConsole.
+func (s *Service) startConsole(ctx context.Context, r *http.Request, actor string) (context.Context, string) {
+	q := r.URL.Query().Get("log")
+	if !enrollLogPattern.MatchString(q) {
+		return ctx, ""
+	}
+	id := "enroll-" + q
+	s.logOpen(id, actor, "running")
+	return withLog(ctx, s.logSink(id)), id
+}
+
+func (s *Service) finishConsole(id string, err error) {
+	if id == "" {
+		return
+	}
+	status := "succeeded"
+	if err != nil {
+		status = "failed"
+	}
+	s.logStatus(id, status, true)
+}
+
 func (s *Service) logStatus(id, status string, done bool) []LogLine {
 	s.logs.mu.Lock()
 	defer s.logs.mu.Unlock()

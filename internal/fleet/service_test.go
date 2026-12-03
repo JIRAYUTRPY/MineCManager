@@ -16,16 +16,24 @@ import (
 )
 
 type fakeRunner struct {
-	calls int
-	input map[string]any
-	err   error
+	calls   int
+	input   map[string]any
+	err     error
+	servers string // JSON array returned by the servers action
+	metrics string // JSON returned by the metrics action, when set
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ Host, q map[string]any) (json.RawMessage, error) {
 	f.calls++
 	f.input = q
+	if q["action"] == "metrics" && f.metrics != "" {
+		return json.RawMessage(f.metrics), f.err
+	}
 	if q["action"] == "metrics" {
 		return json.RawMessage(`{"cpu_count":2,"ram_total":1024,"disk_total":4096}`), f.err
+	}
+	if q["action"] == "servers" && f.servers != "" {
+		return json.RawMessage(`{"servers":` + f.servers + `}`), f.err
 	}
 	return json.RawMessage(`{"ok":true}`), f.err
 }
@@ -160,6 +168,14 @@ func TestHostValidationAndFailureLatch(t *testing.T) {
 	bad := strings.Replace(hostJSON(), "10.0.0.1", "$(touch /tmp/oops)", -1)
 	if w := call(s, "POST", "hosts", bad); w.Code != 400 {
 		t.Fatal("invalid address accepted")
+	}
+	noIP := strings.NewReplacer(`"public_ip":"203.0.113.1",`, "", `"private_ip":"10.0.0.1",`, "", `"address":"10.0.0.1",`, "").Replace(hostJSON())
+	if w := call(s, "POST", "hosts/test", noIP); w.Code != 400 {
+		t.Fatal("host without any IP accepted", w.Code)
+	}
+	privateOnly := strings.NewReplacer(`"public_ip":"203.0.113.1",`, "", `"address":"10.0.0.1",`, "").Replace(hostJSON())
+	if w := call(s, "POST", "hosts/test", privateOnly); w.Code != 200 {
+		t.Fatal("private IP alone rejected", w.Code, w.Body)
 	}
 	s.Store.path = filepath.Join(t.TempDir(), "missing", "vault")
 	if w := call(s, "POST", "hosts", hostJSON()); w.Code != 503 {

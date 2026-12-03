@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -44,24 +45,15 @@ func (s *Service) enrollHost(w http.ResponseWriter, r *http.Request, actor strin
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	logID := ""
-	if q := r.URL.Query().Get("log"); enrollLogPattern.MatchString(q) {
-		logID = "enroll-" + q
-		s.logOpen(logID, actor, "running")
-		ctx = withLog(ctx, s.logSink(logID))
-		logf(ctx, "ตรวจสอบ VM %s (%s)", h.ID, map[bool]string{true: "ทดสอบเท่านั้น", false: "ตรวจสอบและบันทึก"}[testOnly])
-	}
+	ctx, logID := s.startConsole(ctx, r, actor)
+	logf(ctx, "ตรวจสอบ VM %s (%s)", h.ID, map[bool]string{true: "ทดสอบเท่านั้น", false: "ตรวจสอบและบันทึก"}[testOnly])
 	result, status, err := s.verifyEnrollment(ctx, h, actor, testOnly, r.Method == http.MethodPost)
-	if logID != "" {
-		final := "succeeded"
-		if err != nil {
-			final = "failed"
-			logf(ctx, "ล้มเหลว (%d): %v", status, err)
-		} else {
-			logf(ctx, "สำเร็จ: %s · %d cores · RAM %.1f GiB", h.ID, result.Metrics.CPUCount, float64(result.Metrics.RAMTotal)/(1<<30))
-		}
-		s.logStatus(logID, final, true)
+	if err != nil {
+		logf(ctx, "ล้มเหลว (%d): %v", status, err)
+	} else {
+		logf(ctx, "สำเร็จ: %s · %d cores · RAM %.1f GiB", h.ID, result.Metrics.CPUCount, float64(result.Metrics.RAMTotal)/(1<<30))
 	}
+	s.finishConsole(logID, err)
 	if auditErr := s.Audit(actor, h.ID, action, "result", status); auditErr != nil {
 		http.Error(w, "audit result failed; check current host registration", http.StatusServiceUnavailable)
 		return
@@ -126,7 +118,7 @@ func (s *Service) verifyEnrollment(ctx context.Context, h Host, actor string, te
 	if ctx.Err() != nil {
 		return result, http.StatusGatewayTimeout, errors.New("host check timed out or was cancelled")
 	}
-	if exists && (current.Address != h.Address || current.Port != h.Port || current.Fingerprint != h.Fingerprint) && s.Store.data.hostBusy(h.ID) {
+	if exists && (!slices.Equal(current.addresses(), h.addresses()) || current.Port != h.Port || current.Fingerprint != h.Fingerprint) && s.Store.data.hostBusy(h.ID) {
 		return result, http.StatusConflict, errors.New("host has pending jobs; wait before changing its SSH endpoint or fingerprint")
 	}
 	s.Store.data.Hosts[h.ID] = h

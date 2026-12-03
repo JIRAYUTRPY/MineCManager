@@ -17,6 +17,13 @@ trap 'stop; exit 0' TERM INT
 build() {
   echo "[dev] building Panel…"
   start=$(date +%s)
+  # Agent bundle the Panel ships to Fleet VMs (MCM_AGENT_BUNDLE); a locally built bridge jar joins it.
+  mkdir -p /opt/mcm/agent
+  for arch in amd64 arm64; do
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o /opt/mcm/agent/mcm-agent-linux-$arch ./cmd/agent || echo "[dev] agent $arch build failed"
+  done
+  jar=$(ls /src/paper-bridge/target/mcm-paper-bridge-*.jar 2>/dev/null | head -n 1)
+  if [ -n "$jar" ]; then cp "$jar" /opt/mcm/agent/MineCManagerBridge.jar; else rm -f /opt/mcm/agent/MineCManagerBridge.jar; fi
   if go build -o /opt/mcm/mcm-panel.new ./cmd/panel; then
     stop
     mv /opt/mcm/mcm-panel.new /opt/mcm/mcm-panel

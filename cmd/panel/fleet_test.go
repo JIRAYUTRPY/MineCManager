@@ -9,18 +9,29 @@ import (
 	"encoding/json"
 	"github.com/JIRAYUTRPY/MineCManager/internal/accounts"
 	"github.com/JIRAYUTRPY/MineCManager/internal/fleet"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
 
+// releaseLists stands in for the platform APIs behind the release picker.
+type releaseLists struct{}
+
+func (releaseLists) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := `{"versions":{"1.21":["1.21.11","1.21.10","1.21.11-rc3"],"26.1":["26.1.2"]}}`
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
 type browserRunner struct {
 	mu      sync.Mutex
 	content string
+	servers []map[string]any // what deploy has "installed"
 }
 
 func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (json.RawMessage, error) {
@@ -29,7 +40,9 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 	out := map[string]any{"ok": true}
 	switch q["action"] {
 	case "metrics":
-		out = map[string]any{"cpu_count": 4, "cpu_percent": 12, "ram_total": 8 << 30, "ram_available": 6 << 30, "disk_total": 80 << 30, "disk_free": 60 << 30, "uptime_seconds": 3600}
+		out = map[string]any{"cpu_count": 4, "cpu_percent": 12, "ram_total": 8 << 30, "ram_available": 6 << 30, "disk_total": 80 << 30, "disk_free": 60 << 30, "uptime_seconds": 3600, "arch": "x86_64", "servers": append([]map[string]any{}, b.servers...)}
+	case "servers":
+		out = map[string]any{"servers": append([]map[string]any{}, b.servers...)}
 	case "read":
 		h := sha256.Sum256([]byte(b.content))
 		out = map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(b.content)), "sha256": hex.EncodeToString(h[:])}
@@ -37,7 +50,10 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 		raw, _ := base64.StdEncoding.DecodeString(q["content"].(string))
 		b.content = string(raw)
 		out = map[string]any{"sha256": "updated", "previous_copy": "/var/lib/minecmanager/file-history/test"}
+	case "agent-install":
+		out = map[string]any{"agent": "running", "server": q["server"], "bridge": q["bridge"] != nil}
 	case "deploy":
+		b.servers = append(b.servers, map[string]any{"server": q["server"], "platform": q["platform"], "version": q["version"], "port": q["port"], "ram_mb": q["ram_mb"], "active": true})
 		out = map[string]any{"server": q["server"], "platform": q["platform"], "note": "service started"}
 	case "backup":
 		out = map[string]any{"backup": "20261116T010000Z-12345678.tar.gz", "sha256": "test-checksum"}
@@ -98,11 +114,15 @@ func TestFleetBrowser(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { users.Close() })
-	s := &server{accounts: users, audit: f, cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet"}}}}}
+	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read"}}}}}
+	bundle := t.TempDir()
+	os.WriteFile(filepath.Join(bundle, "mcm-agent-linux-amd64"), []byte("agent"), 0o755)
+	t.Setenv("MCM_AGENT_BUNDLE", bundle)
 	runner := &browserRunner{content: "motd=before\n"}
-	s.fleet = &fleet.Service{Store: store, Runner: runner, Guard: s.fleetGuard, Audit: func(actor, host, action, phase string, status int) error {
+	s.fleet = &fleet.Service{Store: store, Runner: runner, Guard: s.fleetGuard, Client: &http.Client{Transport: releaseLists{}}, Audit: func(actor, host, action, phase string, status int) error {
 		return s.record(auditEvent{KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 	}}
+	s.fleet.OnAgent = s.registerFleetNode
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.fleet.Run(ctx)

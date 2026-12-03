@@ -20,16 +20,20 @@ import (
 type Guard func(actor string) bool
 type Audit func(actor, host, action, phase string, status int) error
 type Service struct {
-	Store  *Store
-	Runner Runner
-	Guard  Guard
-	Audit  Audit
-	Client *http.Client
-	logs   logBook
+	Store    *Store
+	Runner   Runner
+	Guard    Guard
+	Audit    Audit
+	Client   *http.Client
+	logs     logBook
+	versions versionCache
+	// OnAgent registers a Fleet agent node with the Panel after a successful install.
+	OnAgent func(node, url string) error
+	tunnels tunnels
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "agent-install": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -55,11 +59,18 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 func validHost(h Host) error {
-	if !idPattern.MatchString(h.ID) || net.ParseIP(h.Address) == nil || h.Port < 1 || h.Port > 65535 || !regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`).MatchString(h.User) {
-		return errors.New("valid ID, IP address, SSH port and user required")
+	switch {
+	case !idPattern.MatchString(h.ID):
+		return errors.New("VM ID: start with a-z, then only a-z, 0-9 or - (max 32), e.g. game-01")
+	case len(h.addresses()) == 0:
+		return errors.New("private or public IP required")
+	case h.Port < 1 || h.Port > 65535:
+		return errors.New("SSH port must be 1-65535")
+	case !regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`).MatchString(h.User):
+		return errors.New("SSH user: lowercase Linux username (a-z, 0-9, _ or -), e.g. root or ubuntu")
 	}
-	for _, ip := range []string{h.PublicIP, h.PrivateIP} {
-		if ip != "" && net.ParseIP(ip) == nil {
+	for _, ip := range h.addresses() {
+		if net.ParseIP(ip) == nil {
 			return errors.New("invalid public/private IP")
 		}
 	}
@@ -92,22 +103,42 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		return
 	}
 	if path == "discover" && r.Method == "POST" {
-		var q struct {
-			Address string `json:"address"`
-			Port    int    `json:"port"`
+		var q Host
+		valid := decode(w, r, &q) == nil && len(q.addresses()) > 0 && q.Port >= 1 && q.Port <= 65535
+		for _, ip := range q.addresses() {
+			valid = valid && net.ParseIP(ip) != nil
 		}
-		if decode(w, r, &q) != nil || net.ParseIP(q.Address) == nil || q.Port < 1 || q.Port > 65535 {
-			http.Error(w, "IP and port required", 400)
+		if !valid {
+			http.Error(w, "private or public IP and port required", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		fp, e := Discover(ctx, Host{Address: q.Address, Port: q.Port})
+		ctx, logID := s.startConsole(ctx, r, actor)
+		logf(ctx, "ขอ SSH host key โดยไม่ส่ง credential")
+		fp, addr, e := Discover(ctx, Host{PrivateIP: q.PrivateIP, PublicIP: q.PublicIP, Address: q.Address, Port: q.Port})
 		if e != nil {
-			http.Error(w, "SSH host key discovery failed", 502)
+			logf(ctx, "ล้มเหลว: ไม่ได้รับ host key จากทุก IP")
+		} else {
+			logf(ctx, "สำเร็จ: %s ตอบ %s · เทียบกับ VM console ก่อนเชื่อถือ", addr, fp)
+		}
+		s.finishConsole(logID, e)
+		if e != nil {
+			http.Error(w, "SSH host key discovery failed on every IP", 502)
 			return
 		}
-		reply(w, 200, map[string]string{"fingerprint": fp, "notice": "Compare with VM console before saving. Discovery alone is not identity verification."})
+		reply(w, 200, map[string]string{"fingerprint": fp, "address": addr, "notice": "Compare with VM console before saving. Discovery alone is not identity verification."})
+		return
+	}
+	// Release list for the deploy form; fetched upstream outside the store lock, not audited.
+	if path == "versions" && r.Method == "GET" {
+		platform := r.URL.Query().Get("platform")
+		list, e := s.releases(r.Context(), platform)
+		if e != nil {
+			http.Error(w, e.Error(), map[bool]int{true: 400, false: 502}[e.Error() == "unsupported platform"])
+			return
+		}
+		reply(w, 200, map[string]any{"platform": platform, "versions": list})
 		return
 	}
 	if path == "zones" && r.Method == "GET" {
@@ -138,6 +169,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			out = append(out, publicHost(h))
 		}
 		result = out
+	case path == "status" && r.Method == "GET":
+		result = s.Store.data.hostStatuses()
 	case strings.HasPrefix(path, "hosts/") && r.Method == "DELETE":
 		id := strings.TrimPrefix(path, "hosts/")
 		if s.Store.data.hostBusy(id) {
@@ -145,6 +178,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			return
 		}
 		delete(s.Store.data.Hosts, id)
+		delete(s.Store.data.Agents, id)
+		defer s.dropTunnel(id)
 		for k, sc := range s.Store.data.Schedules {
 			if sc.Host == id {
 				delete(s.Store.data.Schedules, k)
@@ -201,6 +236,10 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		if q.Input == nil {
 			q.Input = map[string]any{}
+		}
+		if server, _ := q.Input["server"].(string); q.Action == "agent-install" && !idPattern.MatchString(server) {
+			http.Error(w, "valid server ID required", 400)
+			return
 		}
 		delete(q.Input, "upload_url")
 		delete(q.Input, "r2_key")
@@ -402,7 +441,22 @@ func (s *Service) tick(ctx context.Context) {
 				}
 				input["download_url"] = link["url"]
 			}
+			var node AgentNode
+			if j.Action == "agent-install" {
+				// Binary, certificates and token are added to this copy only; the job record never holds them.
+				for _, k := range []string{"agent", "agent_sha256", "ca_pem", "cert_pem", "key_pem", "token", "bridge", "bridge_sha256"} {
+					delete(input, k)
+				}
+				if node, e = s.prepareAgentInstall(jobCtx, h, input); e != nil {
+					break
+				}
+			}
 			result, e = s.Runner.Run(jobCtx, h, input)
+			if e == nil && j.Action == "agent-install" {
+				if e = s.agentInstalled(node); e != nil {
+					e = errors.New("agent installed on the VM but registering the node failed: " + e.Error())
+				}
+			}
 		}
 		cancel()
 	}

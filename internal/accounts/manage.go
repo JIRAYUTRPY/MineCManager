@@ -135,6 +135,35 @@ func (s *Store) Password(ctx context.Context, name, old, next string) error {
 	return tx.Commit()
 }
 
+// ResetPassword is the admin-key recovery path: it sets any existing user's password (the owner
+// included) without the old one and ends that user's sessions. It never enables a disabled user.
+func (s *Store) ResetPassword(ctx context.Context, name, password string) error {
+	name, err := username(name)
+	if err != nil {
+		return err
+	}
+	salt, hash, err := newPassword(password)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	r, err := tx.ExecContext(ctx, "UPDATE users SET salt=?,verifier=? WHERE username=?", salt, hash, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return ErrDenied
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE username=?", name); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Roles(ctx context.Context) ([]Role, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT name,builtin,scopes FROM roles ORDER BY builtin DESC,name")
 	if err != nil {

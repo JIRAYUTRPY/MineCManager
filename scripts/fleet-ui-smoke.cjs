@@ -9,7 +9,15 @@ const { chromium } = require('playwright');
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }),
       errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('dialog', (d) => d.accept());
+    // Accept confirmation modals (app.js #modal); an error modal stays open and blocks the next click.
+    await page.addInitScript(() =>
+      new MutationObserver(() => document.querySelector('#modal[open][data-kind="confirm"] [value="ok"]')?.click()).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['open']
+      })
+    );
     let patchPhase = 'installed',
       patchChecked = false,
       approvals = 0;
@@ -57,27 +65,51 @@ const { chromium } = require('playwright');
     if (approvals !== 1 || (await page.locator('#applyRelease').isEnabled()))
       throw Error('Duplicate or stale release approval');
     await page.goto(base + '/fleet');
-    await page.locator('#hosts summary').click();
+    await page.locator('#hosts > details > summary').click();
     await page.locator('#hostID').fill('game');
-    await page.locator('#address').fill('192.0.2.1');
+    await page.locator('#privateIP').fill('192.0.2.1');
     await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
     await page.locator('#trust').check();
     await page.locator('#password').fill('secret-password');
+    await page.locator('#hostMenu summary').click();
     await page.locator('#addHost').click();
     await page.waitForFunction(() => document.querySelector('#metricsView').textContent.includes('4 cores'));
-    await page.waitForFunction(() => document.querySelector('#jobConsole pre').textContent.includes('สำเร็จ: game'));
+    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('สำเร็จ: game'));
     if ((await page.locator('#jobConsole pre').innerText()).includes('secret-password')) throw Error('Console leaked password');
     if (await page.locator('#password').inputValue()) throw Error('SSH password not cleared');
+    // Dashboard: a never-checked VM is checked on open and its card turns online with metrics.
+    await page.goto(base + '/');
+    await page.waitForFunction(() => document.querySelector('.vm-card[data-state="online"]')?.textContent.includes('4 cores'));
+    if ((await page.locator('#vmSummary').innerText()) !== 'ออนไลน์ 1 / 1') throw Error('Dashboard summary wrong');
+    if (await page.locator('main a.feature').count()) throw Error('Dashboard still lists menu links');
     await page.goto(base + '/fleet/minecraft');
     await page.locator('#host').selectOption('game');
-    await page.locator('#version').fill('1.21.11');
+    await page.waitForFunction(() => document.querySelector('#version option')?.textContent === '26.1.2 (ล่าสุด)');
+    await page.locator('#version').selectOption('1.21.11');
     await page.locator('#eula').check();
+    if (!(await page.locator('#serversEmpty').isVisible())) throw Error('Empty server list not explained');
     await page.locator('#deploy').click();
-    await page.waitForFunction(() => document.querySelector('#output').textContent.includes('deploy'));
-    await page.waitForFunction(() => document.querySelector('#jobConsole pre').textContent.includes('จบงาน: succeeded'));
+    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('จบงาน: succeeded'));
+    // The installed server appears in the list and the controls point at it.
+    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
+    if ((await page.locator('#service').inputValue()) !== 'mcm-survival.service') throw Error('Installed server not selected');
+    // Agent: install it for the Fleet server, then the node is registered and linked.
+    await page.locator('#serverRows button', { hasText: 'เชื่อม Agent' }).click();
+    await page.waitForFunction(() => document.querySelector('#serverRows .badge-ok')?.textContent.includes('เชื่อมแล้ว'));
+    await page.locator('#serverRows a', { hasText: 'ปลั๊กอิน' }).click();
+    await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
+    await page.goto(base + '/fleet/minecraft');
+    await page.goto(base + '/');
+    await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
+    // Server status page lists Fleet-installed servers with their controls.
+    await page.goto(base + '/nodes');
+    await page.waitForFunction(() => document.querySelector('#fleetServerRows')?.textContent.includes('gamesurvivalpaper 1.21.11'));
+    if (await page.locator('#fleetServerRows button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
+    await page.locator('#fleetServerRows button', { hasText: 'Logs' }).click();
+    await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('ok'));
     await page.goto(base + '/fleet/jobs');
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('deploy'));
-    await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('succeeded'));
+    await page.waitForFunction(() => document.querySelector('#jobRows [data-status="succeeded"]'));
     await page.goto(base + '/fleet/files');
     await page.locator('#host').selectOption('game');
     await page.locator('#path').fill('/srv/minecmanager/survival/server.properties');
@@ -100,7 +132,21 @@ const { chromium } = require('playwright');
     if ((await page.locator('#jobStatus').inputValue()) !== 'succeeded')
       throw Error('Job status filter lost');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
+    // Optional design review: MCM_SHOTS=<dir> saves the main pages at desktop width.
+    if (process.env.MCM_SHOTS) {
+      for (const [name, path] of [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']]) {
+        await page.goto(base + path);
+        await page.waitForLoadState('networkidle');
+        if (name === 'hosts') await page.locator('#hosts > details > summary').click();
+        await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '.png', fullPage: true });
+      }
+    }
     await page.setViewportSize({ width: 390, height: 844 });
+    if (process.env.MCM_SHOTS) {
+      await page.goto(base + '/fleet/minecraft');
+      await page.waitForLoadState('networkidle');
+      await page.screenshot({ path: process.env.MCM_SHOTS + '/mobile-minecraft.png', fullPage: true });
+    }
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
       throw Error('Mobile overflow');
     await page.screenshot({ path: '/tmp/mcm-fleet-mobile.png', fullPage: true });
