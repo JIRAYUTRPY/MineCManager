@@ -310,3 +310,84 @@ button[aria-pressed='true'] {
     Menlo,
     monospace;
 }
+/* Live console docks on the right of the page content while it is open. */
+main:has(> .console:not([hidden])) {
+  max-width: 1560px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 34vw);
+  column-gap: 20px;
+  align-items: start;
+}
+main:has(> .console:not([hidden])) > :not(.console) {
+  grid-column: 1;
+}
+main > .console:not([hidden]) {
+  grid-column: 2;
+  grid-row: 1 / span 50;
+  position: sticky;
+  top: 16px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+}
+main > .console:not([hidden]) pre {
+  flex: 1;
+  max-height: none;
+}
+@media (max-width: 1100px) {
+  main:has(> .console:not([hidden])) {
+    display: block;
+  }
+  main > .console:not([hidden]) {
+    position: static;
+    margin-block: 18px;
+    max-height: none;
+  }
+  main > .console:not([hidden]) pre {
+    max-height: 60vh;
+  }
+}
+/* Errors, confirmations and typed confirmations (app.js modal). */
+#modal {
+  width: min(460px, calc(100vw - 32px));
+  padding: 0;
+  color: inherit;
+  background: #1b2124;
+  border: 1px solid #343e41;
+  border-radius: 10px;
+}
+#modal[data-kind='error'] {
+  border-color: #b8784f;
+}
+#modal::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+#modal form {
+  padding: 20px;
+}
+#modal h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+#modal[data-kind='error'] h2 {
+  color: #ffc49a;
+}
+#modal p {
+  margin: 0 0 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#modal menu {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+}
+#modal menu button {
+  margin: 0;
+}
+#modal [hidden] {
+  display: none;
+}

@@ -9,7 +9,15 @@ const { chromium } = require('playwright');
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }),
       errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('dialog', (d) => d.accept());
+    // Accept confirmation modals (app.js #modal); an error modal stays open and blocks the next click.
+    await page.addInitScript(() =>
+      new MutationObserver(() => document.querySelector('#modal[open][data-kind="confirm"] [value="ok"]')?.click()).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['open']
+      })
+    );
     let patchPhase = 'installed',
       patchChecked = false,
       approvals = 0;
@@ -59,7 +67,7 @@ const { chromium } = require('playwright');
     await page.goto(base + '/fleet');
     await page.locator('#hosts summary').click();
     await page.locator('#hostID').fill('game');
-    await page.locator('#address').fill('192.0.2.1');
+    await page.locator('#privateIP').fill('192.0.2.1');
     await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
     await page.locator('#trust').check();
     await page.locator('#password').fill('secret-password');

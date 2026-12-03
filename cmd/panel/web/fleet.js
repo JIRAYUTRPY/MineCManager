@@ -73,7 +73,7 @@ async function hosts() {
     ...rows.map((h) => {
       const o = document.createElement('option');
       o.value = h.id;
-      o.textContent = h.id + ' · ' + h.address;
+      o.textContent = h.id + ' · ' + (h.private_ip || h.public_ip || h.address);
       return o;
     })
   );
@@ -219,25 +219,26 @@ bind('applyRelease', async () => {
   const effect = name
     ? 'เกมที่เปิดอยู่จะรีสตาร์ต'
     : 'Panel จะรีสตาร์ตและอาจขัดจังหวะงาน Fleet ที่กำลังทำอยู่';
-  if (!confirm('อัปเดต ' + (name || 'Panel') + ' เป็น ' + target + '? ' + effect)) return;
+  if (!await Panel.ask('อัปเดต ' + (name || 'Panel') + ' เป็น ' + target + '? ' + effect)) return;
   $('applyRelease').disabled = true;
   await refreshRelease({ action: 'apply', version: target }, true);
 });
 
-for (const field of ['address', 'port', 'fingerprint']) {
+for (const field of ['privateIP', 'publicIP', 'port', 'fingerprint']) {
   $(field)?.addEventListener('input', () => {
     $('trust').checked = false;
   });
 }
 bind('discover', async () => {
-  const address = v('address'),
-    port = Number(v('port'));
+  const target = { private_ip: v('privateIP'), public_ip: v('publicIP'), port: Number(v('port')) };
+  if (!target.private_ip && !target.public_ip) throw Error('ใส่ Private IP หรือ Public IP');
   $('trust').checked = false;
-  const result = await api('discover', 'POST', { address, port });
-  if (address !== v('address') || port !== Number(v('port'))) return;
+  const result = await consoled('discover', 'POST', target, 'ดึง SSH fingerprint');
+  if (target.private_ip !== v('privateIP') || target.public_ip !== v('publicIP') || target.port !== Number(v('port')))
+    return;
   $('fingerprint').value = result.fingerprint;
   $('trust').checked = false;
-  show(result.fingerprint);
+  show({ fingerprint: result.fingerprint, answered_from: result.address });
 });
 
 function hostInput() {
@@ -246,7 +247,6 @@ function hostInput() {
     id: v('hostID'),
     public_ip: v('publicIP'),
     private_ip: v('privateIP'),
-    address: v('address'),
     port: Number(v('port')),
     user: v('user'),
     fingerprint: v('fingerprint'),
@@ -254,17 +254,18 @@ function hostInput() {
     private_key: $('privateKey').value
   };
 }
-// Enrollment is a synchronous request; its console is keyed by a client-chosen random ID.
-function enroll(path, method, input) {
+// Discovery and enrollment are synchronous requests; their console is keyed by a client-chosen random ID.
+function consoled(path, method, input, title) {
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''),
     request = api(path + '?log=' + id, method, input);
-  follow('enroll-' + id, 'เชื่อมต่อ VM ' + input.id, request);
+  follow('enroll-' + id, title, request);
   return request;
 }
+const enroll = (path, method, input) => consoled(path, method, input, 'เชื่อมต่อ VM ' + input.id);
 bind('testHost', async () => {
   const input = hostInput();
   const result = await enroll('hosts/test', 'POST', input);
-  show({ vm: result.id, address: result.address, metrics: result.metrics });
+  show({ vm: result.id, private_ip: result.private_ip, public_ip: result.public_ip, metrics: result.metrics });
 });
 async function saveHost(method) {
   const input = hostInput();
@@ -275,14 +276,14 @@ async function saveHost(method) {
   $('host').value = result.id;
   await Panel.remember('host');
   renderMetrics(result.metrics);
-  show({ vm: result.id, address: result.address, metrics: result.metrics });
+  show({ vm: result.id, private_ip: result.private_ip, public_ip: result.public_ip, metrics: result.metrics });
 }
 bind('addHost', () => saveHost('POST'));
-bind('replaceHost', () => {
-  if (confirm('เปลี่ยนข้อมูลการเชื่อมต่อของ ' + v('hostID') + '?')) return saveHost('PUT');
+bind('replaceHost', async () => {
+  if (await Panel.ask('เปลี่ยนข้อมูลการเชื่อมต่อของ ' + v('hostID') + '?')) return saveHost('PUT');
 });
 bind('deleteHost', async () => {
-  if (confirm('นำ ' + v('host') + ' ออกจาก Panel?')) {
+  if (await Panel.ask('นำ ' + v('host') + ' ออกจาก Panel?')) {
     await api('hosts/' + v('host'), 'DELETE');
     await hosts();
     await Panel.remember('host');
@@ -315,9 +316,9 @@ async function displayMetrics() {
 }
 bind('metrics', displayMetrics);
 bind('hostServers', () => job('servers', {}, true));
-bind('deploy', () => {
+bind('deploy', async () => {
   if (!$('eula').checked) throw Error('ต้องยอมรับ EULA');
-  if (confirm('ติดตั้ง Minecraft บน ' + v('host') + '?'))
+  if (await Panel.ask('ติดตั้ง Minecraft บน ' + v('host') + '?'))
     return job('deploy', {
       server: v('serverID'),
       platform: v('platform'),
@@ -329,9 +330,9 @@ bind('deploy', () => {
 });
 document.querySelectorAll('[data-verb]').forEach(
   (b) =>
-    (b.onclick = run(() => {
+    (b.onclick = run(async () => {
       const verb = b.dataset.verb;
-      if (!['logs', 'status'].includes(verb) && !confirm(verb + ' ' + v('service') + '?')) return;
+      if (!['logs', 'status'].includes(verb) && !await Panel.ask(verb + ' ' + v('service') + '?')) return;
       return job('service', { service: v('service'), verb, confirm: v('service') }, true);
     }))
 );
@@ -347,7 +348,7 @@ bind('readFile', async () => {
 });
 bind('saveFile', async () => {
   if (!fileHash || fileTarget !== v('host') + ':' + v('path')) throw Error('อ่านไฟล์นี้ก่อน');
-  if (!confirm('บันทึก ' + v('path') + '?')) return;
+  if (!await Panel.ask('บันทึก ' + v('path') + '?')) return;
   let str = '';
   for (const b of new TextEncoder().encode($('fileContent').value)) str += String.fromCharCode(b);
   const x = await job(
@@ -357,8 +358,8 @@ bind('saveFile', async () => {
   );
   fileHash = x.sha256;
 });
-bind('runCommand', () => {
-  if (prompt('คำสั่งนี้รันระดับ root บน ' + v('host') + ' พิมพ์ ROOT เพื่อยืนยัน') === 'ROOT')
+bind('runCommand', async () => {
+  if (await Panel.askText('คำสั่งนี้รันระดับ root บน ' + v('host') + ' พิมพ์ ROOT เพื่อยืนยัน') === 'ROOT')
     return job('command', { command: $('command').value, confirm: 'ROOT' }, true);
 });
 bind('saveCloud', async () => {
@@ -374,8 +375,8 @@ bind('saveCloud', async () => {
 });
 bind('cloudStatus', async () => show(await api('cloud')));
 bind('zones', async () => show(await api('zones')));
-bind('saveDNS', () => {
-  if (!confirm('เปลี่ยน Cloudflare DNS ของ ' + v('dnsName') + '?')) return;
+bind('saveDNS', async () => {
+  if (!await Panel.ask('เปลี่ยน Cloudflare DNS ของ ' + v('dnsName') + '?')) return;
   return job(
     'dns',
     {
@@ -390,12 +391,12 @@ bind('saveDNS', () => {
     true
   );
 });
-bind('backupNow', () => {
-  if (confirm('หยุด server ชั่วคราวเพื่อสำรอง แล้วเริ่มกลับ?'))
+bind('backupNow', async () => {
+  if (await Panel.ask('หยุด server ชั่วคราวเพื่อสำรอง แล้วเริ่มกลับ?'))
     return job('backup', { server: v('serverID'), retain: Number(v('retain')), r2: $('r2').checked });
 });
 bind('saveSchedule', async () => {
-  if (confirm('เปิด schedule ที่หยุด server ชั่วคราวตามเวลา?'))
+  if (await Panel.ask('เปิด schedule ที่หยุด server ชั่วคราวตามเวลา?'))
     show(
       await api('schedules', 'PUT', {
         id: v('scheduleID'),
@@ -410,19 +411,19 @@ bind('saveSchedule', async () => {
 });
 bind('schedules', async () => show(await api('schedules')));
 bind('removeSchedule', async () => {
-  if (confirm('ลบ schedule นี้?')) show(await api('schedules/' + v('scheduleID'), 'DELETE'));
+  if (await Panel.ask('ลบ schedule นี้?')) show(await api('schedules/' + v('scheduleID'), 'DELETE'));
 });
 bind('backups', () => job('backups', { server: v('serverID') }, true));
-bind('restore', () => {
+bind('restore', async () => {
   const sid = v('serverID');
-  if (prompt('พิมพ์ Server ID เพื่อยืนยัน restore (ต้องหยุด server ก่อน)') === sid)
+  if (await Panel.askText('พิมพ์ Server ID เพื่อยืนยัน restore (ต้องหยุด server ก่อน)') === sid)
     return job('restore', { server: sid, backup: v('backupName'), confirm: sid });
 });
 bind('r2List', () => job('r2-list', {}, true));
 bind('r2Download', () => job('r2-download', { key: v('r2Key') }, true));
-bind('r2Restore', () => {
+bind('r2Restore', async () => {
   const sid = v('serverID');
-  if (prompt('พิมพ์ Server ID เพื่อยืนยัน restore จาก R2') === sid)
+  if (await Panel.askText('พิมพ์ Server ID เพื่อยืนยัน restore จาก R2') === sid)
     return job('r2-restore', { server: sid, key: v('r2Key'), sha256: v('r2SHA'), confirm: sid });
 });
 bind('refreshJobs', jobs);

@@ -17,7 +17,7 @@ document.querySelectorAll('[data-action]').forEach(
     (b.onclick = run(async () => {
       const a = b.dataset.action;
       if (a === 'status') return api(nodePath() + 'status');
-      if (confirm('ยืนยัน ' + a + ' บน ' + val('node') + '?'))
+      if (await Panel.ask('ยืนยัน ' + a + ' บน ' + val('node') + '?'))
         return api(nodePath() + 'actions', 'POST', { action: a });
     }))
 );
@@ -29,14 +29,14 @@ bind('pluginInfo', async () => {
 bind('upload', async () => {
   const f = $('jar').files[0];
   if (!f) throw Error('เลือกไฟล์ JAR');
-  if (!confirm('ยืนยันติดตั้ง plugin?')) return;
+  if (!await Panel.ask('ยืนยันติดตั้ง plugin?')) return;
   return api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')), 'PUT', f, {
     'Content-Type': 'application/java-archive',
     ...(val('pluginHash') ? { 'If-Match': '"' + val('pluginHash') + '"' } : {})
   });
 });
-bind('rollbackPlugin', () => {
-  if (confirm('คืนค่า plugin?'))
+bind('rollbackPlugin', async () => {
+  if (await Panel.ask('คืนค่า plugin?'))
     return api(
       nodePath() + 'plugins/' + encodeURIComponent(val('plugin')),
       'POST',
@@ -44,8 +44,8 @@ bind('rollbackPlugin', () => {
       val('pluginHash') ? { 'If-Match': '"' + val('pluginHash') + '"' } : { 'If-None-Match': '*' }
     );
 });
-bind('deletePlugin', () => {
-  if (confirm('ลบ plugin และเก็บเวอร์ชันสำหรับกู้คืน?'))
+bind('deletePlugin', async () => {
+  if (await Panel.ask('ลบ plugin และเก็บเวอร์ชันสำหรับกู้คืน?'))
     return api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')), 'DELETE', undefined, {
       'If-Match': '"' + val('pluginHash') + '"'
     });
@@ -64,7 +64,7 @@ const configTarget = () => {
 };
 bind('saveConfig', async () => {
   const target = configTarget();
-  if (!confirm('บันทึก config?')) return;
+  if (!await Panel.ask('บันทึก config?')) return;
   const v = await api(target, 'PUT', $('configContent').value, {
     'Content-Type': 'text/plain',
     'If-Match': '"' + configHash + '"'
@@ -73,17 +73,17 @@ bind('saveConfig', async () => {
 });
 bind('rollbackConfig', async () => {
   const target = configTarget();
-  if (!confirm('คืนค่า config?')) return;
+  if (!await Panel.ask('คืนค่า config?')) return;
   await api(target, 'POST', { version: val('configVersion') }, { 'If-Match': '"' + configHash + '"' });
   configHash = '';
 });
 bind('backups', () => api(nodePath() + 'backups'));
-bind('backup', () => {
-  if (confirm('สร้าง backup ขณะเซิร์ฟเวอร์หยุด?')) return api(nodePath() + 'backups', 'POST', {});
+bind('backup', async () => {
+  if (await Panel.ask('สร้าง backup ขณะเซิร์ฟเวอร์หยุด?')) return api(nodePath() + 'backups', 'POST', {});
 });
-bind('restore', () => {
+bind('restore', async () => {
   const id = val('backupID');
-  if (prompt('พิมพ์ Backup ID เพื่อยืนยันการกู้คืน') !== id || !id) return;
+  if (await Panel.askText('พิมพ์ Backup ID เพื่อยืนยันการกู้คืน') !== id || !id) return;
   return api(nodePath() + 'backups/' + encodeURIComponent(id) + '/restore', 'POST', { confirm: id });
 });
 let inventoryData = null,
@@ -100,7 +100,7 @@ bind('writeItem', async () => {
   const slot = Number(val('slot')),
     item = inventoryData.slots.find((i) => i.slot === slot);
   if (!item) throw Error('Slot ไม่ถูกต้อง');
-  if (!confirm('แทนที่ item ใน slot ' + slot + '?')) return;
+  if (!await Panel.ask('แทนที่ item ใน slot ' + slot + '?')) return;
   await api(
     target + '/' + slot,
     'PUT',
@@ -128,15 +128,15 @@ bind('createKey', () =>
     ...(val('expiry') ? { expires_at: val('expiry') } : {})
   })
 );
-bind('revoke', () => {
-  if (confirm('ยกเลิก key ' + val('revokeID') + '?'))
+bind('revoke', async () => {
+  if (await Panel.ask('ยกเลิก key ' + val('revokeID') + '?'))
     return api('keys/' + encodeURIComponent(val('revokeID')), 'DELETE');
 });
 bind('register', () =>
   api('nodes', 'POST', { id: val('nodeID'), url: val('nodeURL'), token_env: val('tokenEnv') })
 );
-bind('removeNode', () => {
-  if (confirm('นำ node ออกจากทะเบียน?'))
+bind('removeNode', async () => {
+  if (await Panel.ask('นำ node ออกจากทะเบียน?'))
     return api('registrations/' + encodeURIComponent(val('removeNodeID')), 'DELETE');
 });
 run(async () => {

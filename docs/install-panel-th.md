@@ -37,8 +37,7 @@ Compose เปิด HTTP เฉพาะ loopback โดยตั้งใจ �
 | ช่อง | ใส่อะไร |
 |---|---|
 | ID | เช่น `game-01` อักษรเล็ก ตัวเลข ขีดกลาง เริ่มด้วยตัวอักษร ไม่เกิน 32 ตัว |
-| Public / Private IP | ข้อมูลของเครื่อง จะมีทั้งสองหรือเฉพาะที่ใช้ก็ได้ |
-| IP ที่ Panel ใช้เชื่อมต่อ | IP ที่ container ของ Panel ติดต่อได้จริง ไม่เลือกเส้นทางให้อัตโนมัติ |
+| Private IP / Public IP | ใส่อย่างน้อยหนึ่งช่อง Panel ลอง Private IP ก่อน ถ้าเชื่อมต่อไม่ได้หรือ host key ไม่ตรงจะลอง Public IP ต่อ (login ผิดจะไม่ลองต่อ) console แสดงว่าใช้ IP ไหน |
 | SSH port / user | ปกติ 22 และ root หรือ user ที่มี sudo |
 | Password / Private key | อย่างใดอย่างหนึ่ง; private key ต้องไม่มี passphrase |
 | Host fingerprint | SHA-256 ของ SSH host key ที่ตรวจสอบกับ VM console แล้ว |

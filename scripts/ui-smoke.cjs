@@ -9,7 +9,15 @@ const { authenticate, logout, owner } = require('./browser-account.cjs');
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('dialog', (d) => d.accept());
+    // Accept confirmation modals (app.js #modal); an error modal stays open and blocks the next click.
+    await page.addInitScript(() =>
+      new MutationObserver(() => document.querySelector('#modal[open][data-kind="confirm"] [value="ok"]')?.click()).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['open']
+      })
+    );
     await authenticate(page, base, owner, process.env.MCM_UI_KEY);
     const go = async (path) => {
       await page.goto(base + path);

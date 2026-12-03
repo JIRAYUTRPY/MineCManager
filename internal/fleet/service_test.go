@@ -161,6 +161,14 @@ func TestHostValidationAndFailureLatch(t *testing.T) {
 	if w := call(s, "POST", "hosts", bad); w.Code != 400 {
 		t.Fatal("invalid address accepted")
 	}
+	noIP := strings.NewReplacer(`"public_ip":"203.0.113.1",`, "", `"private_ip":"10.0.0.1",`, "", `"address":"10.0.0.1",`, "").Replace(hostJSON())
+	if w := call(s, "POST", "hosts/test", noIP); w.Code != 400 {
+		t.Fatal("host without any IP accepted", w.Code)
+	}
+	privateOnly := strings.NewReplacer(`"public_ip":"203.0.113.1",`, "", `"address":"10.0.0.1",`, "").Replace(hostJSON())
+	if w := call(s, "POST", "hosts/test", privateOnly); w.Code != 200 {
+		t.Fatal("private IP alone rejected", w.Code, w.Body)
+	}
 	s.Store.path = filepath.Join(t.TempDir(), "missing", "vault")
 	if w := call(s, "POST", "hosts", hostJSON()); w.Code != 503 {
 		t.Fatal(w.Code)

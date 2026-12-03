@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -17,7 +18,7 @@ type Host struct {
 	ID          string `json:"id"`
 	PublicIP    string `json:"public_ip"`
 	PrivateIP   string `json:"private_ip"`
-	Address     string `json:"address"`
+	Address     string `json:"address,omitempty"` // legacy explicit IP; tried after private and public
 	Port        int    `json:"port"`
 	User        string `json:"user"`
 	Fingerprint string `json:"fingerprint"`
@@ -155,6 +156,17 @@ func (s *Store) save() error {
 		s.failed = e
 	}
 	return e
+}
+
+// addresses lists SSH targets in connection order: private, public, then a legacy explicit address.
+func (h Host) addresses() []string {
+	out := []string{}
+	for _, ip := range []string{h.PrivateIP, h.PublicIP, h.Address} {
+		if ip != "" && !slices.Contains(out, ip) {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 func publicHost(h Host) Host { h.Password = ""; h.PrivateKey = ""; return h }
 func publicJob(j Job) Job    { j.Input = nil; j.Log = nil; return j }

@@ -55,11 +55,18 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 func validHost(h Host) error {
-	if !idPattern.MatchString(h.ID) || net.ParseIP(h.Address) == nil || h.Port < 1 || h.Port > 65535 || !regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`).MatchString(h.User) {
-		return errors.New("valid ID, IP address, SSH port and user required")
+	switch {
+	case !idPattern.MatchString(h.ID):
+		return errors.New("VM ID: start with a-z, then only a-z, 0-9 or - (max 32), e.g. game-01")
+	case len(h.addresses()) == 0:
+		return errors.New("private or public IP required")
+	case h.Port < 1 || h.Port > 65535:
+		return errors.New("SSH port must be 1-65535")
+	case !regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`).MatchString(h.User):
+		return errors.New("SSH user: lowercase Linux username (a-z, 0-9, _ or -), e.g. root or ubuntu")
 	}
-	for _, ip := range []string{h.PublicIP, h.PrivateIP} {
-		if ip != "" && net.ParseIP(ip) == nil {
+	for _, ip := range h.addresses() {
+		if net.ParseIP(ip) == nil {
 			return errors.New("invalid public/private IP")
 		}
 	}
@@ -92,22 +99,31 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		return
 	}
 	if path == "discover" && r.Method == "POST" {
-		var q struct {
-			Address string `json:"address"`
-			Port    int    `json:"port"`
+		var q Host
+		valid := decode(w, r, &q) == nil && len(q.addresses()) > 0 && q.Port >= 1 && q.Port <= 65535
+		for _, ip := range q.addresses() {
+			valid = valid && net.ParseIP(ip) != nil
 		}
-		if decode(w, r, &q) != nil || net.ParseIP(q.Address) == nil || q.Port < 1 || q.Port > 65535 {
-			http.Error(w, "IP and port required", 400)
+		if !valid {
+			http.Error(w, "private or public IP and port required", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		fp, e := Discover(ctx, Host{Address: q.Address, Port: q.Port})
+		ctx, logID := s.startConsole(ctx, r, actor)
+		logf(ctx, "ขอ SSH host key โดยไม่ส่ง credential")
+		fp, addr, e := Discover(ctx, Host{PrivateIP: q.PrivateIP, PublicIP: q.PublicIP, Address: q.Address, Port: q.Port})
 		if e != nil {
-			http.Error(w, "SSH host key discovery failed", 502)
+			logf(ctx, "ล้มเหลว: ไม่ได้รับ host key จากทุก IP")
+		} else {
+			logf(ctx, "สำเร็จ: %s ตอบ %s · เทียบกับ VM console ก่อนเชื่อถือ", addr, fp)
+		}
+		s.finishConsole(logID, e)
+		if e != nil {
+			http.Error(w, "SSH host key discovery failed on every IP", 502)
 			return
 		}
-		reply(w, 200, map[string]string{"fingerprint": fp, "notice": "Compare with VM console before saving. Discovery alone is not identity verification."})
+		reply(w, 200, map[string]string{"fingerprint": fp, "address": addr, "notice": "Compare with VM console before saving. Discovery alone is not identity verification."})
 		return
 	}
 	if path == "zones" && r.Method == "GET" {

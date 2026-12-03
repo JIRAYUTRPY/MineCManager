@@ -7,9 +7,48 @@ window.Panel = (() => {
   const stored = Object.fromEntries(
     Array.from(document.querySelectorAll('#pageState [data-field]'), (el) => [el.dataset.field, el.value])
   );
+  // One <dialog> for errors, confirmations and typed confirmations; requests queue one at a time.
+  let modals = Promise.resolve();
+  function modal(text, kind) {
+    const open = () =>
+      new Promise((resolve) => {
+        let d = $('modal');
+        if (!d) {
+          d = document.createElement('dialog');
+          d.id = 'modal';
+          d.innerHTML =
+            '<form method="dialog"><h2></h2><p></p><input autocomplete="off" spellcheck="false"><menu><button value="cancel">ยกเลิก</button><button value="ok" class="primary">ตกลง</button></menu></form>';
+          document.body.append(d);
+        }
+        const input = d.querySelector('input');
+        d.dataset.kind = kind;
+        d.querySelector('h2').textContent = { error: 'เกิดข้อผิดพลาด', confirm: 'ยืนยัน', prompt: 'ยืนยัน' }[kind];
+        d.querySelector('p').textContent = text;
+        input.hidden = kind !== 'prompt';
+        input.value = '';
+        d.querySelector('[value=cancel]').hidden = kind === 'error';
+        d.returnValue = '';
+        d.addEventListener(
+          'close',
+          () => resolve(kind === 'prompt' ? (d.returnValue === 'ok' ? input.value : null) : d.returnValue === 'ok'),
+          { once: true }
+        );
+        d.showModal();
+        (kind === 'prompt' ? input : d.querySelector(kind === 'error' ? '[value=ok]' : '[value=cancel]')).focus();
+      });
+    const shown = modals.then(open);
+    modals = shown.catch(() => {});
+    return shown;
+  }
+  const ask = (text) => modal(text, 'confirm'),
+    askText = (text) => modal(text, 'prompt');
   const message = (text, error = false) => {
+    if (error && text) {
+      modal(text, 'error');
+      text = '';
+    }
     $('message').textContent = text;
-    $('message').dataset.error = String(error);
+    $('message').dataset.error = 'false';
   };
   const show = (data) => {
     if ($('output'))
@@ -136,5 +175,5 @@ window.Panel = (() => {
       location.replace('/login');
     })
   );
-  return { $, value, api, bind, run, show, message, restore, remember };
+  return { $, value, api, bind, run, show, message, ask, askText, restore, remember };
 })();

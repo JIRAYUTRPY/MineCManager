@@ -50,19 +50,23 @@ paths:
   /discover:
     post:
       summary: Discover SSH fingerprint without credentials; verify out of band before enrollment
+      parameters:
+        - {$ref: '#/components/parameters/ConsoleLog'}
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [address, port]
+              required: [port]
+              description: At least one of private_ip or public_ip. Private is tried first, then public.
               properties:
-                address: {type: string, description: Reachable IPv4 or IPv6 address}
+                private_ip: {type: string}
+                public_ip: {type: string}
                 port: {type: integer, minimum: 1, maximum: 65535}
       responses:
-        '200': {description: SHA256 fingerprint and trust notice}
-        '502': {description: SSH discovery failed}
+        '200': {description: 'SHA256 fingerprint, the IP that answered (address) and trust notice'}
+        '502': {description: SSH discovery failed on every IP}
   /hosts:
     get:
       summary: List hosts without password/private key
@@ -297,12 +301,16 @@ components:
   schemas:
     Host:
       type: object
-      required: [id, address, port, user, fingerprint]
+      required: [id, port, user, fingerprint]
+      description: >-
+        At least one of private_ip, public_ip or address. Every SSH connection tries private_ip, then
+        public_ip, then address. It moves on only when an IP is unreachable or presents a different host key.
+        An authentication failure after the pinned key matched is final.
       properties:
         id: {type: string, pattern: '^[a-z][a-z0-9-]{0,31}$'}
-        address: {type: string, description: Explicit reachable IP; no hostname/shell input}
-        public_ip: {type: string}
-        private_ip: {type: string}
+        private_ip: {type: string, description: Tried first}
+        public_ip: {type: string, description: Tried when the private IP fails}
+        address: {type: string, deprecated: true, description: Legacy explicit IP; tried last}
         port: {type: integer, minimum: 1, maximum: 65535}
         user: {type: string}
         fingerprint: {type: string, description: Confirmed SSH SHA256 fingerprint}
