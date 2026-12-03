@@ -21,7 +21,110 @@ document.querySelectorAll('[data-action]').forEach(
         return api(nodePath() + 'actions', 'POST', { action: a });
     }))
 );
-bind('plugins', () => api(nodePath() + 'plugins'));
+bind('plugins', loadPlugins);
+// Plugins page: the selected node's plugins as a table, a catalog for its platform and release,
+// and the custom JAR tools below.
+const human = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MiB' : Math.ceil(n / 1024) + ' KiB');
+async function loadPlugins() {
+  if (!$('pluginRows') || !val('node')) return;
+  const list = await api(nodePath() + 'plugins');
+  $('pluginsEmpty').hidden = list.length > 0;
+  $('pluginRows').replaceChildren(
+    ...list.map((p) => {
+      const tr = document.createElement('tr');
+      for (const text of [p.name, human(p.size), p.sha256.slice(0, 12) + '…']) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.append(td);
+      }
+      const td = document.createElement('td');
+      if ($('deletePlugin')) {
+        const pick = document.createElement('button'),
+          del = document.createElement('button');
+        pick.type = del.type = 'button';
+        pick.textContent = 'เลือก';
+        pick.onclick = () => {
+          $('plugin').value = p.name;
+          $('pluginHash').value = p.sha256;
+        };
+        del.textContent = 'ลบ';
+        del.className = 'danger';
+        del.onclick = run(async () => {
+          if (!(await Panel.ask('ลบ ' + p.name + ' และเก็บเวอร์ชันไว้คืนค่าได้? ต้องหยุด server ก่อน'))) return;
+          await api(nodePath() + 'plugins/' + encodeURIComponent(p.name), 'DELETE', undefined, { 'If-Match': '"' + p.sha256 + '"' });
+          await loadPlugins();
+        });
+        td.append(pick, ' ', del);
+      }
+      tr.append(td);
+      return tr;
+    })
+  );
+}
+let catalogItems = [],
+  catalogSeq = 0;
+async function loadCatalog() {
+  if (!$('catalogList') || !val('node')) return;
+  const seq = ++catalogSeq,
+    q = val('catalogQuery');
+  $('catalogTarget').textContent = 'กำลังโหลดรายการ…';
+  let data;
+  try {
+    data = await Panel.api('/v1/' + nodePath() + 'catalog?q=' + encodeURIComponent(q));
+  } catch (e) {
+    if (seq !== catalogSeq) return;
+    $('catalogTarget').textContent = 'โหลดแคตตาล็อกไม่ได้: ' + e.message;
+    $('catalogList').replaceChildren();
+    $('catalogInstall').disabled = true;
+    return;
+  }
+  if (seq !== catalogSeq) return;
+  const t = data.target,
+    what = t.kind === 'mod' ? 'mod (Fabric)' : 'ปลั๊กอิน';
+  $('catalogTarget').textContent =
+    what + ' สำหรับ ' + t.platform + (t.version ? ' ' + t.version : '') + (t.known ? '' : ' (ไม่ทราบเวอร์ชันของ node นี้ แสดงทุกเวอร์ชัน)') + (q ? ' · ค้นหา “' + q + '”' : ' · เรียงตามยอดดาวน์โหลด');
+  catalogItems = data.items;
+  $('catalogList').replaceChildren(
+    ...catalogItems.map((it) => new Option(it.title + ' · ' + it.downloads.toLocaleString() + ' ดาวน์โหลด', it.slug || it.id))
+  );
+  $('catalogInstall').disabled = catalogItems.length === 0;
+  showCatalogItem();
+}
+function showCatalogItem() {
+  const it = catalogItems.find((x) => (x.slug || x.id) === $('catalogList').value);
+  $('catalogInfo').textContent = it ? it.description : 'ไม่พบรายการที่ตรงกับ node นี้';
+}
+let catalogTimer;
+$('catalogQuery')?.addEventListener('input', () => {
+  clearTimeout(catalogTimer);
+  catalogTimer = setTimeout(run(loadCatalog), 400);
+});
+$('catalogList')?.addEventListener('change', showCatalogItem);
+bind('catalogInstall', async () => {
+  const project = $('catalogList').value,
+    title = $('catalogList').selectedOptions[0]?.textContent.split(' · ')[0];
+  if (!project) throw Error('เลือกปลั๊กอินก่อน');
+  const status = await Panel.api('/v1/' + nodePath() + 'status');
+  const running = status.state === 'active';
+  if (running && !(await Panel.ask(title + ': ต้องหยุด server ก่อนติดตั้ง · หยุด → ติดตั้ง → เริ่ม server ใหม่ เลยไหม?'))) return;
+  if (!running && !(await Panel.ask('ติดตั้ง ' + title + ' บน ' + val('node') + '?'))) return;
+  if (running) await Panel.api('/v1/' + nodePath() + 'actions', 'POST', { action: 'stop' });
+  let res;
+  try {
+    res = await Panel.api('/v1/' + nodePath() + 'catalog', 'POST', { project });
+  } finally {
+    if (running) await Panel.api('/v1/' + nodePath() + 'actions', 'POST', { action: 'start' });
+  }
+  show(res);
+  const word = { installed: 'ติดตั้งแล้ว', present: 'มีอยู่แล้ว', failed: 'ไม่สำเร็จ' };
+  Panel.message(res.results.map((r) => r.file + ': ' + word[r.status] + (r.error ? ' (' + r.error + ')' : '')).join(' · '));
+  await loadPlugins();
+});
+function nodeSelected() {
+  run(loadPlugins)();
+  run(loadCatalog)();
+}
+$('node')?.addEventListener('change', nodeSelected);
 bind('pluginInfo', async () => {
   const v = await api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')));
   $('pluginHash').value = v.plugin ? v.plugin.sha256 : '';
@@ -29,11 +132,13 @@ bind('pluginInfo', async () => {
 bind('upload', async () => {
   const f = $('jar').files[0];
   if (!f) throw Error('เลือกไฟล์ JAR');
-  if (!await Panel.ask('ยืนยันติดตั้ง plugin?')) return;
-  return api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')), 'PUT', f, {
+  if (!val('plugin')) $('plugin').value = f.name;
+  if (!await Panel.ask('ยืนยันติดตั้ง ' + val('plugin') + '?')) return;
+  await api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')), 'PUT', f, {
     'Content-Type': 'application/java-archive',
     ...(val('pluginHash') ? { 'If-Match': '"' + val('pluginHash') + '"' } : {})
   });
+  await loadPlugins();
 });
 bind('rollbackPlugin', async () => {
   if (await Panel.ask('คืนค่า plugin?'))
@@ -156,6 +261,7 @@ run(async () => {
       node.value = wanted;
       await Panel.remember('node');
     }
+    nodeSelected();
   }
   if ($('audit')) await api('audit?limit=100');
   if ($('keys')) await api('keys');

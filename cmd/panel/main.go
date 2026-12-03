@@ -305,8 +305,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "nodes:read"
 	case endpoint == "actions" && r.Method == "POST":
 		scope = "nodes:control"
-	case (endpoint == "plugins" || len(parts) == 5 && parts[3] == "plugins") && r.Method == "GET":
+	case (endpoint == "plugins" || len(parts) == 5 && parts[3] == "plugins" || endpoint == "catalog") && r.Method == "GET":
 		scope = "plugins:read"
+	case endpoint == "catalog" && r.Method == "POST":
+		scope = "plugins:write"
 	case len(parts) == 5 && parts[3] == "plugins" && (r.Method == "PUT" || r.Method == "POST" || r.Method == "DELETE"):
 		scope = "plugins:write"
 		limit = 16 << 20
@@ -345,6 +347,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if node == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if endpoint == "catalog" {
+		s.catalog(w, r, *node, event)
 		return
 	}
 	var body io.Reader

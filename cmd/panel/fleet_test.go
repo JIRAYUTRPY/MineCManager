@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,7 +182,7 @@ func TestFleetBrowser(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { users.Close() })
-	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read"}}}}}
+	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read", "plugins:write"}}}}}
 	bundle := t.TempDir()
 	os.WriteFile(filepath.Join(bundle, "mcm-vm-agent-linux-amd64"), []byte("agent"), 0o755)
 	t.Setenv("MCM_AGENT_BUNDLE", bundle)
@@ -188,6 +190,25 @@ func TestFleetBrowser(t *testing.T) {
 	s.fleet = &fleet.Service{Store: store, Runner: runner, Guard: s.fleetGuard, Client: &http.Client{Transport: releaseLists{}}, Audit: func(actor, host, action, phase string, status int) error {
 		return s.record(auditEvent{KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 	}}
+	// A stand-in for Modrinth (search, versions and its CDN) behind the plugin catalog.
+	jar := []byte("catalog jar")
+	jarSum := sha512.Sum512(jar)
+	var catalogSrv *httptest.Server
+	catalogSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search":
+			json.NewEncoder(w).Encode(map[string]any{"hits": []map[string]any{{"project_id": "AAAAAAAA", "slug": "luckperms", "title": "LuckPerms", "description": "Permissions", "downloads": 1234}}})
+		case strings.HasSuffix(r.URL.Path, "/version"):
+			json.NewEncoder(w).Encode([]any{map[string]any{"version_number": "5.5", "files": []map[string]any{{"url": catalogSrv.URL + "/LuckPerms.jar", "filename": "LuckPerms.jar", "primary": true, "size": len(jar), "hashes": map[string]string{"sha512": hex.EncodeToString(jarSum[:])}}}}})
+		default:
+			w.Write(jar)
+		}
+	}))
+	defer catalogSrv.Close()
+	oldAPI, oldCDN, oldHTTP := modrinthAPI, modrinthCDN, catalogHTTP
+	catalogURL, _ := url.Parse(catalogSrv.URL)
+	modrinthAPI, modrinthCDN, catalogHTTP = catalogSrv.URL, map[string]bool{catalogURL.Hostname(): true}, catalogSrv.Client()
+	defer func() { modrinthAPI, modrinthCDN, catalogHTTP = oldAPI, oldCDN, oldHTTP }()
 	s.fleet.OnAgent = s.registerFleetNode
 	s.fleet.RequireAgent = true
 	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(s.fleet.ServeAgent))

@@ -109,8 +109,12 @@ const { chromium } = require('playwright');
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
-    await page.locator('#plugins').click();
-    await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('Fake.jar'));
+    // The node's plugins list themselves; the catalog follows its platform and release.
+    await page.waitForFunction(() => document.querySelector('#pluginRows')?.textContent.includes('Fake.jar'));
+    await page.waitForFunction(() => document.querySelector('#catalogTarget')?.textContent.includes('paper 1.21.11'));
+    await page.waitForFunction(() => document.querySelector('#catalogList option')?.textContent.startsWith('LuckPerms'));
+    await page.locator('#catalogInstall').click();
+    await page.waitForFunction(() => document.querySelector('#message')?.textContent.includes('LuckPerms.jar: ติดตั้งแล้ว'));
     await page.goto(base + '/');
     await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
     // Server status page lists Fleet-installed servers with their controls.
