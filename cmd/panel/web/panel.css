@@ -324,7 +324,7 @@ textarea,
   background: var(--sunken);
   max-width: 100%;
 }
-input:not([type='checkbox']),
+input:not([type='checkbox']):not([type='radio']),
 select,
 textarea {
   display: block;
@@ -343,7 +343,8 @@ select:hover,
 textarea:hover {
   border-color: var(--text-3);
 }
-input[type='checkbox'] {
+input[type='checkbox'],
+input[type='radio'] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
@@ -1073,4 +1074,43 @@ details.output summary h2 {
   .auth {
     margin: 4vh auto;
   }
+}
+
+/* Hosting */
+.steps {
+  margin: 0.5rem 0 1rem;
+  padding-left: 1.25rem;
+  line-height: 1.8;
+}
+.steps .button {
+  margin-right: 0.25rem;
+}
+#bindForm {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+.cf-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+}
+.choices {
+  border: 0;
+  margin: 0 0 0.75rem;
+  padding: 0;
+}
+.choices legend {
+  margin-bottom: 0.25rem;
+  color: var(--text-2);
+  font-size: 0.85rem;
+}
+#domainRows code {
+  white-space: nowrap;
+}
+.cf-info .badge {
+  padding: 2px var(--s3);
+  font-size: var(--fs-s);
 }

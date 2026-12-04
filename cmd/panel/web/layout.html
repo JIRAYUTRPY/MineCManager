@@ -6,6 +6,7 @@
 {{if or (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "audit") (eq .Page.ID "registrations")}}<script defer src="/assets/nodes.js"></script>{{end}}
 {{if or (eq .Page.ID "roles") (eq .Page.ID "users")}}<script defer src="/assets/manage.js"></script>{{end}}
 {{if and (eq .Page.ID "overview") .User (.User.Has "admin:fleet")}}<script defer src="/assets/dashboard.js"></script>{{end}}
+{{if eq .Page.ID "cloud"}}<script defer src="/assets/hosting.js"></script>{{end}}
 {{if and (eq .Page.ID "nodes") .User (.User.Has "admin:fleet")}}<script defer src="/assets/servers.js"></script>{{end}}</head>
 <body data-page="{{.Page.ID}}" data-fields="{{.Page.Fields}}" data-next="{{.Next}}">
 {{if .User}}<div class="shell"><aside><a class="brand" href="/"><span class="logo" aria-hidden="true">M</span>MineCManager</a><nav aria-label="เมนูหลัก">{{range .Groups}}

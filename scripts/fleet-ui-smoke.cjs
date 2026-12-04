@@ -5,9 +5,9 @@ const { chromium } = require('playwright');
     headless: true,
     ...(process.env.MCM_CHROMIUM ? { executablePath: process.env.MCM_CHROMIUM } : {})
   });
+  const errors = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }),
-      errors = [];
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (e) => errors.push(e.message));
     // Accept confirmation modals (app.js #modal); an error modal stays open and blocks the next click.
     await page.addInitScript(() =>
@@ -68,6 +68,7 @@ const { chromium } = require('playwright');
     await page.locator('#hosts > details > summary').click();
     await page.locator('#hostID').fill('game');
     await page.locator('#privateIP').fill('192.0.2.1');
+    await page.locator('#publicIP').fill('198.51.100.20');
     await page.locator('#fingerprint').fill('SHA256:' + 'A'.repeat(43));
     await page.locator('#trust').check();
     await page.locator('#password').fill('secret-password');
@@ -106,6 +107,19 @@ const { chromium } = require('playwright');
     // Live log streams the server journal through the agent.
     await page.locator('#serverRows button', { hasText: 'Live log' }).click();
     await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('Done (1.0s)'));
+    // Migrate: only the current release and newer are offered; the typed server ID confirms it.
+    await page.waitForFunction(() => document.querySelector('#migrateFrom')?.textContent.includes('survival ใช้ paper 1.21.11'));
+    await page.waitForFunction(() => [...document.querySelectorAll('#migrateVersion option')].map((o) => o.value).join() === '26.1.2,1.21.11');
+    await page.selectOption('#migrateVersion', '26.1.2');
+    await page.locator('#migrate').click();
+    await page.locator('#modal[open] input').fill('survival');
+    await page.locator('#modal[open] [value="ok"]').click();
+    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 26.1.2'));
+    await page.waitForFunction(() => document.querySelector('#migrateRollback:not([hidden])')?.textContent.includes('paper 1.21.11'));
+    await page.locator('#migrateRollback').click();
+    await page.locator('#modal[open] input').fill('survival');
+    await page.locator('#modal[open] [value="ok"]').click();
+    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11') && document.querySelector('#migrateRollback').hidden);
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
@@ -142,6 +156,26 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.querySelector('#output').textContent.includes('backup'));
     await page.locator('#saveSchedule').click();
     await page.waitForFunction(() => document.querySelector('#output').textContent.includes('every_hours'));
+    // Hosting: connect Cloudflare with a pasted token, bind a game domain, pick R2 storage.
+    await page.goto(base + '/fleet/hosting');
+    await page.waitForFunction(() => !document.querySelector('#cfConnect').hidden);
+    await page.locator('#cfToken').fill('browser-cloudflare-token-123');
+    await page.locator('#cfConnectBtn').click();
+    await page.waitForFunction(() => document.querySelector('#cfInfo').textContent.includes('Browser Co') && document.querySelector('#cfInfo').textContent.includes('✓ Tunnel'));
+    if (await page.locator('#cfToken').inputValue()) throw Error('Token left in the form');
+    await page.waitForFunction(() => document.querySelector('#domainRows').textContent.includes('survival'));
+    await page.locator('#domainRows button', { hasText: 'ผูกโดเมน' }).first().click();
+    await page.locator('#bindSub').fill('play');
+    await page.locator('#bindBtn').click();
+    await page.waitForFunction(() => document.querySelector('#domainRows').textContent.includes('play.example.net') && document.querySelector('#domainRows').textContent.includes('198.51.100.20'));
+    await page.waitForFunction(() => !document.querySelector('#stBucketPick').hidden && document.querySelector('#stBucketPick').options.length > 1);
+    await page.locator('#stBucketPick').selectOption('mc-backups');
+    await page.locator('#stSave').click();
+    await page.waitForFunction(() => document.querySelector('#stInfo').textContent.includes('mc-backups · key จาก Cloudflare token'));
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/hosting.png', fullPage: true });
+    // With an account connected the deploy form offers a domain.
+    await page.goto(base + '/fleet/minecraft');
+    await page.waitForFunction(() => !document.querySelector('#deployDomain').hidden && document.querySelector('#deployZone').textContent.includes('example.net'));
     await page.goto(base + '/fleet/jobs');
     await page.locator('#jobStatus').selectOption('succeeded');
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('backup'));
@@ -174,6 +208,10 @@ const { chromium } = require('playwright');
     console.log(
       'PASS fleet UI: host creation, metrics, deploy, file editing, backup, schedules, logout and mobile layout (remote runner mocked)'
     );
+  } catch (e) {
+    // Page errors usually explain a timeout better than the timeout itself.
+    if (errors.length) console.error('page errors:\n' + errors.join('\n'));
+    throw e;
   } finally {
     await browser.close();
   }

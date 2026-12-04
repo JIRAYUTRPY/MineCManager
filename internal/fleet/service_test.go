@@ -213,12 +213,12 @@ func TestDNSDefaultsToUnproxiedAndRejectsBadIP(t *testing.T) {
 }
 
 func TestR2PresignDoesNotLeakAccountSecret(t *testing.T) {
-	c := Cloud{Account: strings.Repeat("a", 32), Bucket: "backups", AccessKey: "access-key", SecretKey: "TOP-SECRET"}
+	c := Cloud{Account: strings.Repeat("a", 32), Storage: Storage{Provider: "r2", Bucket: "backups", AccessKey: "access-key", SecretKey: "TOP-SECRET"}}
 	u, e := uploadURL(context.Background(), c, "minecmanager/game/survival/job.tar.gz")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if strings.Contains(u, c.SecretKey) || !strings.Contains(u, "r2.cloudflarestorage.com/backups/minecmanager/") || !strings.Contains(u, "X-Amz-SignedHeaders=host") {
+	if strings.Contains(u, c.Storage.SecretKey) || !strings.Contains(u, "r2.cloudflarestorage.com/backups/minecmanager/") || !strings.Contains(u, "X-Amz-SignedHeaders=host") {
 		t.Fatal("unexpected signed upload URL", u)
 	}
 }

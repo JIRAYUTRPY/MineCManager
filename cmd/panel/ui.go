@@ -24,7 +24,7 @@ var pages = []panelPage{
 	{"hosts", "/fleet", "เครื่อง VM", "Fleet", "admin:fleet", "host"},
 	{"minecraft", "/fleet/minecraft", "ติดตั้ง Minecraft", "Fleet", "admin:fleet", "host serverID platform service"},
 	{"files", "/fleet/files", "ไฟล์และคำสั่ง OS", "Fleet", "admin:fleet", "host"},
-	{"cloud", "/fleet/cloud", "Cloudflare", "Fleet", "admin:fleet", "dnsType"},
+	{"cloud", "/fleet/hosting", "Hosting", "Fleet", "admin:fleet", "dnsType"},
 	{"backup", "/fleet/backups", "สำรองและกู้คืน VM", "Fleet", "admin:fleet", "host serverID"},
 	{"jobs", "/fleet/jobs", "งานล่าสุด", "Fleet", "admin:fleet", "jobStatus"},
 	{"updates", "/fleet/updates", "อัปเดตระบบ", "Fleet", "admin:fleet", "updateTarget"},
@@ -147,7 +147,7 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	path := r.URL.Path
 	if name, ok := strings.CutPrefix(path, "/assets/"); ok {
-		if strings.Contains(name, "/") || !slices.Contains([]string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js", "dashboard.js", "servers.js"}, name) {
+		if strings.Contains(name, "/") || !slices.Contains([]string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js", "dashboard.js", "servers.js", "hosting.js"}, name) {
 			http.NotFound(w, r)
 			return
 		}
@@ -162,6 +162,10 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", kind+"; charset=utf-8")
 		w.Write(b)
+		return
+	}
+	if path == "/fleet/cloud" { // renamed page
+		http.Redirect(w, r, "/fleet/hosting", http.StatusMovedPermanently)
 		return
 	}
 	page := pageByPath(path)

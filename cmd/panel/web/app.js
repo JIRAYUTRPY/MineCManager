@@ -324,5 +324,7 @@ window.Panel = (() => {
     });
   }
   const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
-  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, waitJob, statusText, bridgeFits };
+  // Fleet jobs that run on the Panel itself (Cloudflare, storage) rather than on a VM.
+  const panelJobs = ['dns', 'r2-list', 'r2-download', 'dns-bind', 'dns-unbind', 'tunnel-setup', 'tunnel-remove', 'panel-dns', 'storage-test'];
+  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, waitJob, statusText, bridgeFits, panelJobs };
 })();

@@ -174,13 +174,14 @@ paths:
     post:
       summary: Enqueue a durable privileged operation
       description: |
-        All inputs are JSON. host is required except dns/r2-list/r2-download.
+        All inputs are JSON. host is required except for jobs that run on the Panel (dns, r2-list,
+        r2-download, dns-bind, dns-unbind, tunnel-setup, tunnel-remove, panel-dns, storage-test).
         action is assigned by the server. Caller-supplied upload_url, download_url
         and r2_key are removed. Jobs recheck actor privileges before dispatch.
 
         Input shapes:
         - metrics, servers: {}
-        - deploy: {server, platform, version, ram_mb, port, eula:true}
+        - deploy: {server, platform, version, ram_mb, port, eula:true, dns_zone:optional-zone-id, dns_name:optional-subdomain} — with dns_zone, a dns-bind job follows a successful deploy (the VM never sees these fields)
         - files, read: {path:absolute-path}
         - write: {path, confirm:same-path, sha256:previous-hash, content:base64}
         - service: {service:name.service, verb:start|stop|restart|status|logs, confirm:service-name}
@@ -189,10 +190,18 @@ paths:
         - backups: {server}
         - restore: {server, backup:filename, confirm:server-id}
         - r2-restore: {server, key:object-key, sha256:original-hash, confirm:server-id}
+        - migrate: {server, platform?, version, confirm:server-id, start?:bool} moves a server to a newer release (or vanilla→paper/purpur, paper↔purpur), never down. It downloads and verifies the new JAR first, stops the server, archives the whole tree (result `backup`), swaps the JAR and the unit's Java, then starts it again if it was running. `{server, rollback:true, confirm}` restores that archive and the previous release.
         - vm-agent-install: {} installs mcm-vm-agent (root) over SSH; it dials back to the Panel, then every other job runs through it. Binary, certificates and token are added at dispatch, never stored. Other VM jobs return 409 until the VM's agent is connected
         - dns: {zone:zone-id, name, type:A|AAAA|CNAME|SRV, content, data:SRV-object, record_id:optional, web:boolean}
         - r2-list: {}
         - r2-download: {key:managed-object-key}
+        - dns-bind: {host, server, zone:zone-id, name:subdomain, port:fallback} A/AAAA (DNS only) to the VM's public IP, plus _minecraft._tcp SRV when the port is not 25565; updates in place. Re-queued automatically when the VM's public IP changes
+        - dns-unbind: {host, server} removes those records; queued automatically when the VM is removed
+        - tunnel-setup: {zone, name:subdomain} creates/reuses a Cloudflare Tunnel routing the hostname to the Panel, sets a proxied CNAME and hands the tunnel token to the cloudflared sidecar (MCM_TUNNEL_TOKEN_FILE)
+        - tunnel-remove: {} deletes the CNAME and tunnel and the token file
+        - panel-dns: {zone, name, ip, proxied:boolean} or {remove:true}: A/AAAA record for a Panel with a public IP
+        - storage-test: {} writes, reads back and deletes a probe object in the configured bucket
+        r2-* actions and the backup r2 flag use the configured storage (R2, AWS S3 or S3-compatible).
 
         File editor limit 1 MiB; commands non-interactive, 120 seconds and 1 MiB
         stdout. Backup jobs stop/restart an active server. Restore requires it
@@ -209,7 +218,7 @@ paths:
                 host: {type: string}
                 action:
                   type: string
-                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, r2-restore, vm-agent-install, dns, r2-list, r2-download]
+                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, migrate, r2-restore, vm-agent-install, dns, r2-list, r2-download, dns-bind, dns-unbind, tunnel-setup, tunnel-remove, panel-dns, storage-test]
                 input: {type: object, additionalProperties: true}
       responses:
         '202': {description: Queued job; poll /jobs/id}
@@ -257,30 +266,102 @@ paths:
         '404': {description: Unknown job}
   /cloud:
     get:
-      summary: Read account/bucket and configured flags; never returns credentials
+      summary: Hosting status; never returns tokens or secret keys
+      description: >-
+        connected, auth (token|oauth), account, account_name, token_template (Cloudflare "create token" link with
+        the needed permissions), oauth_available, tunnel_available, capabilities {zones, tunnel, r2} probed read-only
+        and cached 60 s, tunnel {hostname, status, connections}, panel_dns, domains [{host, server, name, zone, ip,
+        port, srv}], storage {provider, provider_name, bucket, region, endpoint, access_key, secret_set, derived, ready}.
       responses:
-        '200': {description: Redacted configuration}
+        '200': {description: Redacted hosting configuration}
+  /cloud/token:
     put:
-      summary: Save Cloudflare credentials; empty secret fields retain old values
+      summary: Connect a Cloudflare API token
+      description: >-
+        Verifies the token, picks its account (with several accounts and none given, answers {choose_account:[{id,name}]}
+        and stores nothing) and stores it in the vault. With R2 storage and no explicit keys, S3 credentials are derived
+        from the token (access key ID = token ID, secret = SHA-256 of the token). Switching account is refused while a
+        tunnel or game domains exist.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [token]
               properties:
-                token: {type: string, writeOnly: true, description: DNS API token}
-                account: {type: string, pattern: '^[a-f0-9]{32}$'}
+                token: {type: string, writeOnly: true}
+                account: {type: string}
+      responses:
+        '200': {description: '{connected, account_name} or {choose_account}'}
+        '400': {description: Token rejected}
+    delete:
+      summary: Forget the Cloudflare credential (records stay); refused (409) while the Panel tunnel exists
+      responses:
+        '200': {description: Disconnected}
+  /cloud/storage:
+    put:
+      summary: Configure backup storage; empty secret keeps the stored one
+      description: >-
+        provider r2 (Cloudflare account endpoint; empty access_key derives keys from the API token), s3 (region required)
+        or custom (S3-compatible endpoint base URL, path-style).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, bucket]
+              properties:
+                provider: {type: string, enum: [r2, s3, custom]}
                 bucket: {type: string}
-                access_key: {type: string, writeOnly: true}
+                region: {type: string}
+                endpoint: {type: string}
+                access_key: {type: string}
                 secret_key: {type: string, writeOnly: true}
       responses:
         '200': {description: Saved}
+        '400': {description: Invalid settings}
+  /cloud/buckets:
+    get:
+      summary: R2 buckets of the connected account
+      responses:
+        '200': {description: '{buckets:[{name}]}'}
+    post:
+      summary: Create an R2 bucket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [name], properties: {name: {type: string}}}
+      responses:
+        '200': {description: Created}
+  /cloud/oauth/start:
+    post:
+      summary: Begin "sign in with Cloudflare" (only with MCM_CF_OAUTH_CLIENT_ID); PKCE S256, state bound to the caller, 10 minutes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [redirect], properties: {redirect: {type: string, description: "This Panel's /fleet/hosting URL (MCM_CF_OAUTH_REDIRECT overrides)"}}}
+      responses:
+        '200': {description: '{url} to open'}
+  /cloud/oauth/callback:
+    post:
+      summary: Finish sign-in with the code and state Cloudflare returned to /fleet/hosting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [code, state], properties: {code: {type: string}, state: {type: string}, account: {type: string}}}
+      responses:
+        '200': {description: Connected (or choose_account)}
+        '400': {description: Unknown, expired or foreign state}
   /zones:
     get:
-      summary: Cloudflare zones, first 50, using stored DNS token
+      summary: Cloudflare zones of the connected account (up to 500)
       responses:
-        '200': {description: Cloudflare zones response}
+        '200': {description: '{zones:[{id,name,status}]}'}
         '502': {description: Cloudflare request failed}
   /schedules:
     get:

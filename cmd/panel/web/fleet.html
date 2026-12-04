@@ -62,6 +62,16 @@
 <button data-verb="stop" class="danger">หยุด</button>
 </div>
 </section>
+<section id="migrateCard">
+<div class="card-head"><h2>เปลี่ยนเวอร์ชัน Minecraft</h2><p class="hint">ใช้กับ server ที่เลือกในตาราง · ดาวน์โหลดและตรวจ JAR ใหม่ก่อนหยุด server · สำรองทั้ง server ก่อนเปลี่ยนทุกครั้ง · ถ้า server รันอยู่จะเริ่มใหม่และรอ Done ให้</p></div>
+<p id="migrateFrom" class="hint">เลือก server จากตารางด้านบน</p>
+<div class="grid">
+<label>Platform <select id="migratePlatform"></select></label>
+<label>Minecraft release ใหม่ <select id="migrateVersion"><option value="">เลือก server ก่อน</option></select></label>
+</div>
+<p class="callout warn">ย้อนเวอร์ชันลงไม่ได้ เพราะ Minecraft เปิด world ที่บันทึกด้วยเวอร์ชันใหม่กว่าไม่ได้ · ตรวจว่า plugin/mod ทุกตัวรองรับเวอร์ชันใหม่ · เปลี่ยน platform ได้เฉพาะ Vanilla → Paper/Purpur และ Paper ↔ Purpur</p>
+<div class="toolbar"><button id="migrate" class="primary">เปลี่ยนเวอร์ชัน</button><button id="migrateRollback" class="danger" hidden></button></div>
+</section>
 <section>
 <div class="card-head"><h2>ติดตั้ง server ใหม่</h2><p class="hint">ติดตั้งใน /srv/minecmanager/&lt;server-id&gt; · เลือก Java อัตโนมัติ · ไม่เขียนทับ server เดิม</p></div>
 <div class="grid">
@@ -70,6 +80,10 @@
 <label>Minecraft release <select id="version"><option value="">กำลังโหลดรายการ…</option></select></label>
 <label>RAM (MiB) <input id="ram" type="number" value="2048"></label>
 <label>Game port <input id="gamePort" type="number" value="25565"></label>
+</div>
+<div id="deployDomain" class="grid" hidden>
+<label>โดเมน (ไม่บังคับ) <input id="deploySub" placeholder="mc"></label>
+<label>Zone <select id="deployZone"><option value="">ไม่ผูกโดเมน</option></select></label>
 </div>
 <label class="check"><input id="eula" type="checkbox"> ฉันอ่านและยอมรับ <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a></label>
 <div class="toolbar"><button id="deploy" class="primary">ติดตั้งบน VM ที่เลือก</button></div>
@@ -99,26 +113,76 @@
 
 {{define "cloud"}}
 <section id="cloud">
-<div class="card-head"><h2>การเชื่อมต่อ Cloudflare</h2><p class="hint">DNS token ต้องมี Zone Read / DNS Edit และ R2 credentials ต้องมีสิทธิ์ Object Read &amp; Write ของ bucket</p></div>
-<div class="toolbar"><button id="cloudStatus">ตรวจการตั้งค่า</button></div>
-<details class="fold">
-<summary>ตั้งค่าการเชื่อมต่อ</summary>
-<label>DNS API token <input id="cfToken" type="password" autocomplete="new-password"></label>
-<div class="grid">
-<label>R2 account ID <input id="account"></label>
-<label>Bucket <input id="bucket"></label>
-<label>S3 Access Key ID <input id="accessKey" type="password"></label>
-<label>S3 Secret Access Key <input id="secretKey" type="password"></label>
+<div class="vm-head"><h2>บัญชี Cloudflare</h2><span id="cfState" class="status-badge" data-status="queued">กำลังตรวจ…</span></div>
+<div id="cfConnect" hidden>
+<p class="hint">ใช้ API token ตัวเดียวสำหรับ DNS ของ Panel และ Minecraft, Cloudflare Tunnel และ R2 โดย token เก็บใน vault ที่เข้ารหัส และไม่แสดงกลับ</p>
+<ol class="steps">
+<li><a id="cfTemplate" class="button" target="_blank" rel="noreferrer">สร้าง token บน Cloudflare ↗</a> หน้านี้ติ๊กสิทธิ์ไว้ให้แล้ว ถ้ายังไม่ได้ติ๊กให้เลือกเองตามนี้: <b>Zone · Zone Read</b>, <b>Zone · DNS Edit</b>, <b>Account · Cloudflare Tunnel Edit</b>, <b>Account · Workers R2 Storage Edit</b> และ <b>Account · Account Settings Read</b></li>
+<li>กด Create Token แล้วนำ token มาวางที่นี่</li>
+</ol>
+<div class="toolbar"><label>API token <input id="cfToken" type="password" autocomplete="off" spellcheck="false"></label><select id="cfAccount" hidden aria-label="Cloudflare account"></select><button id="cfConnectBtn" class="primary">เชื่อมบัญชี</button><button id="cfOAuth" hidden>เข้าสู่ระบบด้วย Cloudflare (OAuth)</button></div>
 </div>
-<p class="hint">เว้นช่อง secret ว่างเพื่อใช้ค่าเดิม</p>
-<div class="toolbar"><button id="saveCloud" class="primary">บันทึก Cloudflare</button></div>
-</details>
+<div id="cfConnected" hidden>
+<p id="cfInfo" class="cf-info"></p>
+<div class="toolbar"><button id="cfRefresh" class="ghost">ตรวจใหม่</button><span class="sep"></span><button id="cfDisconnect" class="danger">ยกเลิกการเชื่อม</button></div>
+</div>
 </section>
-<section>
-<div class="card-head"><h2>DNS record</h2><p class="hint">Minecraft ใช้ DNS only การสร้าง DNS ไม่ได้เปิด port, ติดตั้ง TLS หรือ proxy TCP ของเกม</p></div>
-<div class="toolbar"><button id="zones">ดู Zones</button></div>
+
+<section id="panelDomain" data-needs-cf>
+<div class="card-head"><h2>โดเมนของ Panel</h2><p class="hint">เปิด Panel ผ่านโดเมนของคุณแบบ HTTPS</p></div>
+<div id="tunnelView"></div>
+<div id="tunnelForm">
+<fieldset class="choices"><legend>วิธีเปิด Panel</legend>
+<label class="check"><input type="radio" name="panelMode" value="tunnel" checked> <span><b>Cloudflare Tunnel</b> · แนะนำ ไม่ต้องมี IP สาธารณะหรือเปิด port</span></label>
+<label class="check"><input type="radio" name="panelMode" value="a"> <span><b>A record</b> · Panel อยู่บนเครื่องที่มี IP สาธารณะ</span></label>
+</fieldset>
 <div class="grid">
-<label>Zone ID <input id="zone"></label>
+<label>Subdomain <input id="panelSub" placeholder="panel"></label>
+<label>Zone <select id="panelZone"></select></label>
+<label id="panelIPLabel" hidden>Public IP ของ Panel <input id="panelIP" placeholder="203.0.113.10"></label>
+</div>
+<label id="panelProxyLabel" class="check" hidden><input id="panelProxied" type="checkbox" checked> ผ่าน Cloudflare proxy (HTTPS ที่ edge)</label>
+<p id="tunnelMissing" class="callout warn" hidden>Panel นี้ไม่ได้รันด้วย compose.yaml ที่มี service cloudflared จึงใช้ Tunnel ไม่ได้</p>
+<div class="toolbar"><button id="panelDomainBtn" class="primary">เปิดใช้โดเมน</button></div>
+</div>
+<p class="callout warn">เมื่อเปิดแล้ว ใครก็เข้าหน้า login ได้ ให้ใช้รหัสผ่านที่แข็งแรง และแนะนำให้ป้องกันด้วย Cloudflare Access (Zero Trust) Panel บันทึก IP จริงของผู้ใช้ใน audit</p>
+</section>
+
+<section id="gameDomains" data-needs-cf>
+<div class="card-head"><h2>โดเมนของ Minecraft server</h2><p class="hint">สร้าง A record แบบ DNS only ชี้ไปที่ public IP ของ VM และสร้าง SRV ให้เมื่อพอร์ตไม่ใช่ 25565 ผู้เล่นจึงพิมพ์แค่ชื่อโดเมนได้ ถ้า IP ของ VM เปลี่ยน ระบบจะอัปเดตให้เอง</p></div>
+<div class="scroll"><table><thead><tr><th>VM</th><th>Server</th><th>Port</th><th>ที่อยู่สำหรับผู้เล่น</th><th></th></tr></thead><tbody id="domainRows"></tbody></table></div>
+<p id="domainsEmpty" class="empty" hidden>ยังไม่มี Minecraft server ที่ agent รายงาน</p>
+<div id="bindForm" hidden>
+<h3 id="bindTitle"></h3>
+<div class="grid">
+<label>Subdomain <input id="bindSub" placeholder="mc"></label>
+<label>Zone <select id="bindZone"></select></label>
+</div>
+<div class="toolbar"><button id="bindBtn" class="primary">ผูกโดเมน</button><button id="bindCancel" class="ghost">ยกเลิก</button></div>
+</div>
+<p class="hint">Cloudflare proxy ไม่รองรับ TCP ของ Minecraft record ของเกมจึงเป็น DNS only และต้องเปิด game port ใน firewall ของ VM เอง</p>
+</section>
+
+<section id="storage">
+<div class="card-head"><h2>Cloud storage สำหรับ backup</h2><p class="hint">VM อัปโหลด backup ด้วย presigned URL ที่ Panel สร้างให้ โดย key ไม่เคยถูกส่งไปที่ VM</p></div>
+<div class="grid">
+<label>ผู้ให้บริการ <select id="stProvider"><option value="r2">Cloudflare R2</option><option value="s3">AWS S3</option><option value="custom">S3-compatible (MinIO, Backblaze B2, Wasabi…)</option></select></label>
+<label>Bucket <span class="row"><select id="stBucketPick" hidden></select><input id="stBucket" placeholder="mc-backups"></span></label>
+<label data-st="s3 custom">Region <input id="stRegion" placeholder="ap-southeast-1"></label>
+<label data-st="custom">Endpoint <input id="stEndpoint" placeholder="https://s3.us-west-004.backblazeb2.com"></label>
+<label data-st="keys">Access key ID <input id="stAccess" autocomplete="off" spellcheck="false"></label>
+<label data-st="keys">Secret access key <input id="stSecret" type="password" autocomplete="new-password" placeholder="เว้นว่าง = ใช้ค่าเดิม"></label>
+</div>
+<label data-st="r2" class="check"><input id="stDerive" type="checkbox" checked> ใช้ key จาก Cloudflare token อัตโนมัติ (ไม่ต้องสร้าง R2 key แยก)</label>
+<div class="toolbar"><button id="stSave" class="primary">บันทึก</button><button id="stTest">ทดสอบเขียน/อ่าน/ลบ</button><button id="stCreate" data-st="r2" class="ghost">สร้าง bucket ใหม่</button></div>
+<p id="stInfo" class="hint"></p>
+</section>
+
+<section data-needs-cf>
+<details class="fold">
+<summary>DNS ขั้นสูง (สร้าง record เอง)</summary>
+<div class="grid">
+<label>Zone <select id="zone"></select></label>
 <label>Hostname <input id="dnsName" placeholder="mc.example.com"></label>
 <label>Type <select id="dnsType"><option>A</option><option>AAAA</option><option>CNAME</option><option>SRV</option></select></label>
 <label>IP / Target <input id="dnsContent"></label>
@@ -127,6 +191,7 @@
 <label>SRV data (JSON เฉพาะ type SRV) <textarea id="srv">{"priority":0,"weight":0,"port":25565,"target":"mc.example.com"}</textarea></label>
 <label class="check"><input id="webProxy" type="checkbox"> Hostname นี้ใช้เว็บ HTTP/HTTPS และต้องการ Cloudflare proxy</label>
 <div class="toolbar"><button id="saveDNS" class="primary">สร้าง / อัปเดต DNS</button></div>
+</details>
 </section>
 {{end}}
 
@@ -138,11 +203,11 @@
 <label>Server ID<input id="serverID" value="survival"></label>
 <label>เก็บ backup ใน VM (ชุด) <input id="retain" type="number" value="7"></label>
 </div>
-<label class="check"><input id="r2" type="checkbox"> อัปโหลดไป Cloudflare R2</label>
-<div class="toolbar"><button id="backupNow" class="primary">สำรองตอนนี้</button><button id="backups">รายการ backup บน VM</button><button id="r2List">รายการ backup บน R2</button></div>
+<label class="check"><input id="r2" type="checkbox"> อัปโหลดไป Cloud storage <span id="storageName" class="hint"></span></label>
+<div class="toolbar"><button id="backupNow" class="primary">สำรองตอนนี้</button><button id="backups">รายการ backup บน VM</button><button id="r2List">รายการ backup บน Cloud storage</button></div>
 </section>
 <section>
-<div class="card-head"><h2>ตั้งเวลาสำรอง</h2><p class="hint">เวลา schedule เป็น UTC และต้องเปิด Panel ไว้ R2 retention ให้กำหนด bucket lifecycle บน Cloudflare จำนวนชุดใช้กับ VM เท่านั้น</p></div>
+<div class="card-head"><h2>ตั้งเวลาสำรอง</h2><p class="hint">เวลา schedule เป็น UTC และต้องเปิด Panel ไว้ retention บน Cloud storage ให้ตั้ง lifecycle ของ bucket จำนวนชุดใช้กับ VM เท่านั้น</p></div>
 <div class="grid">
 <label>Schedule ID <input id="scheduleID" value="daily"></label>
 <label>ทุกกี่ชั่วโมง <input id="hours" type="number" value="24"></label>
@@ -153,10 +218,10 @@
 <div class="card-head"><h2>กู้คืน</h2><p class="hint">ต้องหยุด server ก่อน ระบบตรวจ checksum และเก็บ root เดิมไว้ย้อนกลับ</p></div>
 <div class="grid">
 <label>Backup filename บน VM <input id="backupName"></label>
-<label>R2 object key <input id="r2Key"></label>
+<label>Object key บน Cloud storage <input id="r2Key"></label>
 <label>SHA-256 จากผล backup เดิม <input id="r2SHA"></label>
 </div>
-<div class="toolbar"><button id="r2Download">สร้างลิงก์ดาวน์โหลด 10 นาที</button><span class="sep"></span><button id="restore" class="danger">กู้คืนจาก VM</button><button id="r2Restore" class="danger">ดาวน์โหลดจาก R2 + กู้คืน</button></div>
+<div class="toolbar"><button id="r2Download">สร้างลิงก์ดาวน์โหลด 10 นาที</button><span class="sep"></span><button id="restore" class="danger">กู้คืนจาก VM</button><button id="r2Restore" class="danger">ดาวน์โหลดจาก Cloud storage + กู้คืน</button></div>
 </section>
 {{end}}
 

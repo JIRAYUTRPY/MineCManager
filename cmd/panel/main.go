@@ -67,6 +67,9 @@ type auditEvent struct {
 	Status    int       `json:"status"`
 }
 
+// version is stamped at build time (-ldflags "-X main.version=0.1.0"); "dev" for local builds.
+var version = "dev"
+
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true}
 
@@ -500,16 +503,44 @@ func main() {
 			srv := &http.Server{Addr: s.fleet.AgentListen, Handler: http.HandlerFunc(s.fleet.ServeAgent), TLSConfig: s.fleet.AgentTLS(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
 			log.Fatal(srv.ListenAndServeTLS("", ""))
 		}()
+		// Hosting: optional Cloudflare OAuth client and the cloudflared sidecar (compose.yaml).
+		s.fleet.OAuthClientID = os.Getenv("MCM_CF_OAUTH_CLIENT_ID")
+		s.fleet.OAuthScopes = os.Getenv("MCM_CF_OAUTH_SCOPES")
+		s.fleet.OAuthRedirect = os.Getenv("MCM_CF_OAUTH_REDIRECT")
+		s.fleet.TunnelTokenFile = os.Getenv("MCM_TUNNEL_TOKEN_FILE")
+		s.fleet.TunnelOrigin = os.Getenv("MCM_TUNNEL_ORIGIN")
 		go s.fleet.Run(context.Background())
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/", s.handle)
 	mux.HandleFunc("/", s.ui)
+	// The tunnel listener takes traffic only from cloudflared, so it may trust Cf-Connecting-Ip
+	// for the login limiter and audit; the main listener never does.
+	if tl := os.Getenv("MCM_TUNNEL_LISTEN"); tl != "" {
+		if s.fleet != nil && s.fleet.TunnelOrigin == "" {
+			_, port, _ := net.SplitHostPort(tl)
+			s.fleet.TunnelOrigin = "http://panel:" + port
+		}
+		go func() {
+			log.Fatal((&http.Server{Addr: tl, Handler: viaTunnel(mux), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 11 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}).ListenAndServe())
+		}()
+	}
 	listen := os.Getenv("MCM_PANEL_LISTEN")
 	if listen == "" {
 		listen = "127.0.0.1:9080"
 	}
+	log.Printf("MineCManager Panel %s listening on %s", version, listen)
 	log.Fatal((&http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 11 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}).ListenAndServe())
+}
+
+// viaTunnel replaces the peer address (the cloudflared container) with the visitor's IP.
+func viaTunnel(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ip := net.ParseIP(r.Header.Get("Cf-Connecting-Ip")); ip != nil {
+			r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) fleetGuard(actor string) bool {

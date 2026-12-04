@@ -68,11 +68,21 @@ type Server struct {
 	Server    string `json:"server"`
 	Platform  string `json:"platform"`
 	Version   string `json:"version"`
+	Build     string `json:"build,omitempty"`
 	Port      int    `json:"port"`
 	RAMMB     int    `json:"ram_mb"`
 	Path      string `json:"path"`
 	Active    bool   `json:"active"`
 	UnitState string `json:"unit_state"`
+	// Previous is what the last migration replaced; rolling back restores its archive.
+	Previous *ServerPrevious `json:"previous,omitempty"`
+}
+
+// ServerPrevious names what a migration replaced and the archive that restores it.
+type ServerPrevious struct {
+	Platform string `json:"platform"`
+	Version  string `json:"version"`
+	Backup   string `json:"backup"`
 }
 
 // HTTPExchange carries one request to a server's agent API and its response.

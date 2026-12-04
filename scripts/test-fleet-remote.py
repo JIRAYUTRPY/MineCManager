@@ -118,6 +118,49 @@ class RemoteTests(unittest.TestCase):
    result=remote.deploy({'server':'survival','platform':'paper','version':'1.21.11','port':25565,'ram_mb':2048,'eula':True})
   self.assertEqual(result['java'],21);self.assertEqual((remote.BASE/'survival'/'server.jar').read_bytes(),payload)
   self.assertIn('-Xmx2048M', (units/'mcm-survival.service').read_text());self.assertEqual(calls[-1],('systemctl','enable','--now','mcm-survival.service'))
+ def migrate_fixture(self):
+  root=remote.BASE/'survival';root.mkdir();(root/'world').mkdir();(root/'world'/'level.dat').write_bytes(b'old world');(root/'server.jar').write_bytes(b'old jar')
+  units=self.base/'units';units.mkdir();jvms=self.base/'jvms'
+  for v in ('21','25'):(jvms/('java-'+v+'-openjdk-amd64')/'bin').mkdir(parents=True);(jvms/('java-'+v+'-openjdk-amd64')/'bin'/'java').touch()
+  (units/'mcm-survival.service').write_text('[Service]\nExecStart='+str(jvms/'java-21-openjdk-amd64'/'bin'/'java')+' -Xms512M -Xmx2048M -jar server.jar nogui\n')
+  (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'server':'survival','platform':'paper','version':'1.21.4','build':'100','java':21,'port':25565,'ram_mb':2048,'path':str(root),'sha256':'x'}))
+  jar=io.BytesIO()
+  with zipfile.ZipFile(jar,'w') as z:z.writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\n')
+  for x in (patch.object(remote,'UNITS',units),patch.object(remote,'JVMS',jvms),patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown'),patch.object(remote,'still_starting',return_value=False),patch.object(remote,'follow_journal',return_value=True)):
+   x.start();self.addCleanup(x.stop)
+  return root,units,jar.getvalue()
+ def test_migrate_refuses_downgrade_bad_moves_and_missing_confirm(self):
+  root,units,_=self.migrate_fixture()
+  for q,msg in (({'version':'1.21.11'},'confirm'),({'version':'1.20.6','confirm':'survival'},'downgrade'),({'platform':'fabric','version':'1.21.11','confirm':'survival'},'cannot migrate'),({'platform':'vanilla','version':'1.21.11','confirm':'survival'},'cannot migrate'),({'server':'survival','rollback':True,'confirm':'survival'},'no migration')):
+   with self.subTest(q=q),patch.object(remote,'run') as run,patch.object(remote,'resolve') as resolve,self.assertRaisesRegex(ValueError,msg):remote.migrate({'server':'survival'}|q)
+   run.assert_not_called();resolve.assert_not_called()
+  self.assertEqual((root/'server.jar').read_bytes(),b'old jar')
+ def test_migrate_swaps_jar_and_java_then_rolls_back(self):
+  root,units,payload=self.migrate_fixture();calls=[]
+  with patch.object(remote,'resolve',return_value=('https://official.invalid/server.jar',hashlib.sha256(payload).hexdigest(),'sha256',25,'7')),patch.object(remote.urllib.request,'urlopen',return_value=io.BytesIO(payload)),patch.object(remote,'snapshot_active',side_effect=[True,False]),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)):
+   result=remote.migrate({'server':'survival','platform':'purpur','version':'26.1','confirm':'survival'})
+  self.assertEqual((root/'server.jar').read_bytes(),payload);self.assertFalse((root/remote.STAGED).exists())
+  self.assertIn('java-25-openjdk',(units/'mcm-survival.service').read_text());self.assertIn('-Xmx2048M',(units/'mcm-survival.service').read_text())
+  record=json.loads((remote.STATE/'servers'/'survival.json').read_text())
+  self.assertEqual((record['platform'],record['version'],record['java'],record['previous']['version'],record['previous']['backup']),('purpur','26.1',25,'1.21.4',result['backup']))
+  self.assertEqual([c for c in calls if c[0]=='systemctl' and c[1] in ('stop','start')],[('systemctl','stop','mcm-survival.service'),('systemctl','start','mcm-survival.service')])
+  self.assertTrue(result['ready'])
+  with remote.tarfile.open(remote.STATE/'backups'/'survival'/result['backup']) as tar:
+   names=tar.getnames();self.assertIn('server/server.jar',names);self.assertNotIn('server/'+remote.STAGED,names)
+  (root/'world'/'level.dat').write_bytes(b'upgraded world');calls.clear()
+  with patch.object(remote,'snapshot_active',side_effect=[True,False,False]),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)):
+   back=remote.migrate({'server':'survival','rollback':True,'confirm':'survival'})
+  self.assertEqual((root/'server.jar').read_bytes(),b'old jar');self.assertEqual((root/'world'/'level.dat').read_bytes(),b'old world')
+  self.assertIn('java-21-openjdk',(units/'mcm-survival.service').read_text());self.assertTrue(pathlib.Path(back['migrated_root']).exists())
+  record=json.loads((remote.STATE/'servers'/'survival.json').read_text())
+  self.assertEqual((record['platform'],record['version'],record['java']),('paper','1.21.4',21));self.assertNotIn('previous',record)
+  self.assertEqual([c for c in calls if c[0]=='systemctl' and c[1] in ('stop','start')],[('systemctl','stop','mcm-survival.service'),('systemctl','start','mcm-survival.service')])
+ def test_migrate_failure_before_swap_restarts_old_release(self):
+  root,units,payload=self.migrate_fixture();(root/'link').symlink_to('/etc/passwd');calls=[]
+  with patch.object(remote,'resolve',return_value=('https://official.invalid/server.jar',hashlib.sha256(payload).hexdigest(),'sha256',21,'101')),patch.object(remote.urllib.request,'urlopen',return_value=io.BytesIO(payload)),patch.object(remote,'snapshot_active',side_effect=[True,False]),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),self.assertRaisesRegex(ValueError,'link'):
+   remote.migrate({'server':'survival','version':'1.21.4','confirm':'survival'})
+  self.assertEqual(calls[-1],('systemctl','start','mcm-survival.service'));self.assertEqual((root/'server.jar').read_bytes(),b'old jar');self.assertFalse((root/remote.STAGED).exists())
+  self.assertNotIn('previous',json.loads((remote.STATE/'servers'/'survival.json').read_text()))
  def test_live_run_streams_log_frames(self):
   out=io.StringIO()
   with patch.object(remote.sys,'stdout',out):
