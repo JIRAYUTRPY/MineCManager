@@ -235,6 +235,62 @@ func TestInitializePreservesSecrets(t *testing.T) {
 		t.Fatal("missing original vault key accepted")
 	}
 }
+func TestAdminKeyFromEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "panel.json")
+	t.Setenv("MCM_PANEL_CONFIG", cfgPath)
+	t.Setenv("MCM_VAULT_KEY_FILE", filepath.Join(dir, "vault.key"))
+	bootstrap := func() keyConfig {
+		var cfg config
+		b, _ := os.ReadFile(cfgPath)
+		json.Unmarshal(b, &cfg)
+		for _, k := range cfg.Keys {
+			if k.ID == "bootstrap" {
+				return k
+			}
+		}
+		t.Fatal("no bootstrap key", string(b))
+		return keyConfig{}
+	}
+	hash := func(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
+	t.Setenv("MCM_ADMIN_KEY", "short")
+	if e := initialize(); e == nil {
+		t.Fatal("short key accepted")
+	}
+	// A new Panel takes the key from the environment and writes no admin-key.txt.
+	first := strings.Repeat("a", 64)
+	t.Setenv("MCM_ADMIN_KEY", first)
+	if e := initialize(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "admin-key.txt")); !os.IsNotExist(e) || bootstrap().SHA256 != hash(first) {
+		t.Fatal("env key not used at init")
+	}
+	// An existing Panel (key file from a plain init) switches to the env key, even a revoked one.
+	os.Remove(cfgPath)
+	os.Remove(filepath.Join(dir, "vault.key"))
+	t.Setenv("MCM_ADMIN_KEY", "")
+	if e := initialize(); e != nil {
+		t.Fatal(e)
+	}
+	var cfg config
+	b, _ := os.ReadFile(cfgPath)
+	json.Unmarshal(b, &cfg)
+	cfg.Keys[0].Revoked = true
+	persist(cfgPath, cfg)
+	second := strings.Repeat("b", 40)
+	t.Setenv("MCM_ADMIN_KEY", second)
+	if e := initialize(); e != nil {
+		t.Fatal(e)
+	}
+	k := bootstrap()
+	if k.SHA256 != hash(second) || k.Revoked || len(k.Scopes) != len(scopes) {
+		t.Fatal("env key not applied", k)
+	}
+	if _, e := os.Stat(filepath.Join(dir, "admin-key.txt")); !os.IsNotExist(e) {
+		t.Fatal("stale admin-key.txt kept")
+	}
+}
 func TestFleetBrowser(t *testing.T) {
 	if os.Getenv("MCM_FLEET_UI_TEST") == "" {
 		t.Skip("set MCM_FLEET_UI_TEST=1 with Playwright installed")

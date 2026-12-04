@@ -24,7 +24,7 @@ Jobs and host enrollment stream progress to a console in the UI. The UI polls `G
 | Panel `/data/accounts.sqlite3` | Human accounts, role grants, sessions and per-user page selections |
 | Panel `/data/fleet.vault` | Encrypted host/cloud/job/schedule state |
 | Panel `/data/vault.key` | Raw 32-byte AES key, never regenerate for an existing vault |
-| Panel `/data/admin-key.txt` | Initial administrative credential; protect/rotate after setup |
+| Panel `/data/admin-key.txt` | Initial administrative credential; protect/rotate after setup. `MCM_ADMIN_KEY` (32+ chars) replaces it on every start, for hosts without a shell. Only its SHA-256 is stored, and setting it re-enables a revoked `bootstrap` key. |
 | Panel `/data/audit.jsonl` | Existing fsynced intent/result journal |
 | VM `/srv/minecmanager/<id>` | Game files, write access restricted by service sandbox |
 | VM `/etc/systemd/system/mcm-<id>.service` | Generated service |
