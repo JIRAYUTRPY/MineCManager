@@ -5,6 +5,9 @@ services:
       dockerfile: Dockerfile.panel
     environment:
       MCM_PANEL_DEPLOYMENT: compose
+      # Optional: choose the bootstrap admin key yourself (32+ characters, e.g. openssl rand -hex 32)
+      # instead of reading /data/admin-key.txt. Setting it later replaces the bootstrap key.
+      MCM_ADMIN_KEY: ${MCM_ADMIN_KEY:-}
       # Hosting page: the Panel hands Cloudflare Tunnel tokens to the cloudflared service below
       # and accepts tunnel traffic on 9090 (container network only, never published).
       MCM_TUNNEL_TOKEN_FILE: /tunnel/token
