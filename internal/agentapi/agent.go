@@ -16,12 +16,20 @@ import (
 	"github.com/JIRAYUTRPY/MineCManager/internal/updates"
 )
 
+func (a agent) pluginsDir() string {
+	if a.pluginDir == "" {
+		return "plugins"
+	}
+	return a.pluginDir
+}
+
 type agent struct {
 	token      string
 	root       string
 	service    string
 	stateRoot  string // MCM_STATE_ROOT when empty
 	paperToken string // MCM_PAPER_TOKEN when empty
+	pluginDir  string // "plugins" (Bukkit/Paper) or "mods" (Fabric); "plugins" when empty
 	command    func(context.Context, string) ([]byte, error)
 	paperHTTP  *http.Client
 }
@@ -33,6 +41,7 @@ type Options struct {
 	Service    string // systemd unit, e.g. mcm-survival.service
 	StateRoot  string // absolute state directory outside Root; MCM_STATE_ROOT when empty
 	PaperToken string // Paper bridge token; MCM_PAPER_TOKEN when empty
+	PluginDir  string // "plugins" (default, Bukkit/Paper/Purpur) or "mods" (Fabric)
 }
 
 func (o Options) agent() (agent, error) {
@@ -48,7 +57,10 @@ func (o Options) agent() (agent, error) {
 	if info, err := os.Lstat(o.Root); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return agent{}, errors.New("server root must exist")
 	}
-	return agent{token: o.Token, root: o.Root, service: o.Service, stateRoot: o.StateRoot, paperToken: o.PaperToken}, nil
+	if o.PluginDir != "" && o.PluginDir != "plugins" && o.PluginDir != "mods" {
+		return agent{}, errors.New("plugin directory must be plugins or mods")
+	}
+	return agent{token: o.Token, root: o.Root, service: o.Service, stateRoot: o.StateRoot, paperToken: o.PaperToken, pluginDir: o.PluginDir}, nil
 }
 
 // Lock takes the per-server lease so two agents never manage the same server at once.

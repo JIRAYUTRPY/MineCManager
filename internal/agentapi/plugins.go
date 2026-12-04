@@ -20,12 +20,12 @@ type pluginInfo struct {
 	SHA256 string `json:"sha256"`
 }
 
-func pluginDirectory(root string) (string, error) {
+func pluginDirectory(root, name string) (string, error) {
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", err
 	}
-	p := filepath.Join(base, "plugins")
+	p := filepath.Join(base, name)
 	info, err := os.Lstat(p)
 	if err != nil {
 		return "", err
@@ -61,7 +61,7 @@ func (a agent) plugins(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	dir, err := pluginDirectory(a.root)
+	dir, err := pluginDirectory(a.root, a.pluginsDir())
 	if err != nil {
 		http.Error(w, "plugins directory unavailable", 503)
 		return
@@ -86,7 +86,7 @@ func (a agent) plugins(w http.ResponseWriter, r *http.Request) {
 }
 func (a agent) plugin(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/v1/plugins/")
-	dir, err := pluginDirectory(a.root)
+	dir, err := pluginDirectory(a.root, a.pluginsDir())
 	if err != nil {
 		http.Error(w, "plugins directory unavailable", 503)
 		return

@@ -3,6 +3,7 @@ package agentapi
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,7 +14,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func validateJAR(b []byte) error {
+// validateJAR checks a Bukkit/Paper plugin (plugin.yml or paper-plugin.yml) or, for the
+// "mods" directory, a Fabric mod (fabric.mod.json).
+func validateJAR(b []byte, dir string) error {
 	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		return errors.New("invalid JAR archive")
@@ -43,7 +46,15 @@ func validateJAR(b []byte) error {
 		if e != nil {
 			return e
 		}
-		if f.Name == "plugin.yml" || f.Name == "paper-plugin.yml" {
+		if dir == "mods" && f.Name == "fabric.mod.json" {
+			content, e := io.ReadAll(io.LimitReader(reader, 1<<20+1))
+			reader.Close()
+			var meta struct{ ID, Version string }
+			if e != nil || len(content) > 1<<20 || json.Unmarshal(content, &meta) != nil || meta.ID == "" || meta.Version == "" {
+				return errors.New("fabric.mod.json requires id and version")
+			}
+			found = true
+		} else if dir != "mods" && (f.Name == "plugin.yml" || f.Name == "paper-plugin.yml") {
 			content, e := io.ReadAll(io.LimitReader(reader, 65537))
 			reader.Close()
 			if e != nil || len(content) > 65536 {
@@ -66,6 +77,9 @@ func validateJAR(b []byte) error {
 			}
 		}
 	}
+	if !found && dir == "mods" {
+		return errors.New("fabric.mod.json required: this server takes Fabric mods")
+	}
 	if !found {
 		return errors.New("plugin.yml or paper-plugin.yml required")
 	}
@@ -80,7 +94,7 @@ func (a agent) mutatePlugin(w http.ResponseWriter, r *http.Request, name string)
 		return
 	}
 	defer root.Close()
-	path := "plugins/" + name
+	path := a.pluginsDir() + "/" + name
 	current, readErr := readBounded(root, path, maxPluginBytes)
 	exists := readErr == nil
 	if readErr != nil && !os.IsNotExist(readErr) {
@@ -112,7 +126,7 @@ func (a agent) mutatePlugin(w http.ResponseWriter, r *http.Request, name string)
 			http.Error(w, "cannot remove plugin", 500)
 			return
 		}
-		d, e := root.Open("plugins")
+		d, e := root.Open(a.pluginsDir())
 		if e == nil {
 			e = d.Sync()
 			d.Close()
@@ -149,7 +163,7 @@ func (a agent) mutatePlugin(w http.ResponseWriter, r *http.Request, name string)
 		http.Error(w, "invalid upload or version", 400)
 		return
 	}
-	if err = validateJAR(b); err != nil {
+	if err = validateJAR(b, a.pluginsDir()); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
@@ -164,7 +178,7 @@ func (a agent) mutatePlugin(w http.ResponseWriter, r *http.Request, name string)
 		}
 	} else {
 		// Stage and publish with an atomic no-overwrite hard link inside the opened root.
-		f, tmp, e := createStaging(root, "plugins", 0640)
+		f, tmp, e := createStaging(root, a.pluginsDir(), 0640)
 		err = e
 		if e == nil {
 			defer root.Remove(tmp)
@@ -180,7 +194,7 @@ func (a agent) mutatePlugin(w http.ResponseWriter, r *http.Request, name string)
 				err = root.Link(tmp, path)
 			}
 			if err == nil {
-				d, e := root.Open("plugins")
+				d, e := root.Open(a.pluginsDir())
 				err = e
 				if e == nil {
 					err = d.Sync()

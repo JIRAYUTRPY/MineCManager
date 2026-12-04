@@ -1,0 +1,7 @@
+# Run a released Panel image instead of building from source:
+#   docker compose -f compose.yaml -f compose.image.yaml up -d
+# MCM_VERSION in .env pins a release (0.1.0, or 0.1 for its latest patch); default: latest.
+services:
+  panel:
+    image: ghcr.io/jirayutrpy/minecmanager-panel:${MCM_VERSION:-latest}
+    pull_policy: always

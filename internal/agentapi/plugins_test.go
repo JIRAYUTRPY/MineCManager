@@ -1,12 +1,14 @@
 package agentapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,5 +52,35 @@ func TestPluginRejectsTraversalAndSymlinks(t *testing.T) {
 	}
 	if _, err := inspectPlugin(dir, "Evil.jar"); err == nil {
 		t.Fatal("accepted symlink")
+	}
+}
+
+// A Fabric server keeps mods in mods/ and takes only fabric.mod.json JARs there.
+func TestFabricModsDirectory(t *testing.T) {
+	a := testAgent(t)
+	a.pluginDir = "mods"
+	if e := os.Mkdir(filepath.Join(a.root, "mods"), 0750); e != nil {
+		t.Fatal(e)
+	}
+	put := func(b []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/v1/plugins/Mod.jar", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/java-archive")
+		rec := httptest.NewRecorder()
+		a.plugin(rec, req)
+		return rec
+	}
+	if rec := put(jarBytes(t, "1")); rec.Code != 400 || !strings.Contains(rec.Body.String(), "fabric.mod.json") {
+		t.Fatal("Bukkit plugin accepted as a Fabric mod", rec.Code, rec.Body)
+	}
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	f, _ := z.Create("fabric.mod.json")
+	f.Write([]byte(`{"schemaVersion":1,"id":"example","version":"1.0.0"}`))
+	z.Close()
+	if rec := put(b.Bytes()); rec.Code != 201 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if _, e := os.Stat(filepath.Join(a.root, "mods", "Mod.jar")); e != nil {
+		t.Fatal("mod not in mods/", e)
 	}
 }

@@ -34,17 +34,36 @@ Jobs and host enrollment stream progress to a console in the UI. The UI polls `G
 
 Minecraft services currently share the `mcm-game` Linux user; systemd restricts writes to each server root but this is not tenant-level confidentiality isolation. Deploy refuses existing paths/units; a failed install retains partial artifacts. Memory reservation uses managed metadata, not a guarantee against other workloads or JVM native-memory pressure. Java major comes from Mojang release metadata; only 17/21/25 are supported. Upstream availability and apt packages determine whether a requested version can deploy.
 
-## Cloudflare and backups
+## Hosting: Cloudflare, Tunnel and storage
 
-Cloudflare calls use fixed official HTTPS hosts; credentials are not placed in browser responses. DNS supports A/AAAA/CNAME/SRV creates and explicit record-ID updates. Game records default to DNS only. Web proxy opt-in does not provision origin TLS, Tunnel, Spectrum or firewall rules. Zone listing is limited to the first 50 zones.
+One Cloudflare credential drives all hosting work, stored in the vault and never returned: an API token (recommended; the Hosting page links to Cloudflare's token form with the permissions selected: Zone Read, DNS Edit, Cloudflare Tunnel Edit, Workers R2 Storage Edit, Account Settings Read) or, when `MCM_CF_OAUTH_CLIENT_ID` names an OAuth client registered on the account, an OAuth access/refresh token (PKCE S256, state bound to the signed-in user, refreshed before expiry). Whoever holds `admin:fleet` can therefore change DNS, the Panel's public hostname and backup storage on that account. Cloudflare calls go to fixed official HTTPS hosts and run on the Panel as audited jobs with a live console.
 
-R2 uses the AWS SDK S3 client, path-style account endpoint and region `auto`. The worker sends a one-hour presigned PUT URL to the VM, not the account secret. The VM streams its stopped-server archive directly to R2. Single PUT has no multipart/resume. Local backups remain if upload fails. R2 retention is configured with bucket lifecycle, independently from the local count retention. R2 list returns up to 1,000 objects; paginated browsing is not implemented.
+- **Game domains** (`dns-bind`): A/AAAA to the VM's public IP, always DNS only (Cloudflare's proxy does not carry Minecraft TCP), plus `_minecraft._tcp` SRV when the port is not 25565. Records are upserted by type+name, so re-binding never duplicates. A changed public IP re-queues `dns-bind` for that VM's domains; removing a VM queues `dns-unbind`. A deploy with `dns_zone` chains `dns-bind`; a DNS failure does not fail the deploy. Opening the game port in the VM/cloud firewall stays the operator's job.
+- **Panel domain**: `tunnel-setup` creates a remotely managed Cloudflare Tunnel, routes the hostname to `MCM_TUNNEL_ORIGIN` (compose: `http://panel:9090`), sets a proxied CNAME and writes the tunnel token to `MCM_TUNNEL_TOKEN_FILE` (0600, on a volume shared only with the `cloudflared` service, which runs as the Panel's uid). Tunnel traffic arrives on the separate `MCM_TUNNEL_LISTEN` listener, the only one that trusts `Cf-Connecting-Ip`, so the login limiter and audit see the visitor's IP. A public Panel exposes its login page to the internet: use strong passwords and preferably Cloudflare Access in front. `panel-dns` is the alternative for a Panel with its own public IP. VM agents keep using the SSH reverse tunnel (or `MCM_AGENT_URL`): their mutual TLS cannot pass through Cloudflare's edge.
+- **Storage**: Cloudflare R2 (account endpoint; S3 keys derived from the API token — access key ID = token ID, secret = SHA-256 of the token — or explicit keys), AWS S3 (region) or any S3-compatible endpoint (path-style). `storage-test` proves write/read/delete. The worker sends the VM a one-hour presigned PUT URL, never the keys. The VM streams its stopped-server archive directly to the bucket; single PUT, no multipart/resume; local backups remain if upload fails. Bucket retention is the provider's lifecycle setting, independent of the local count. Listing returns up to 1,000 objects.
 
 Backup briefly stops/restarts a running game; no live save-off/save-all integration is assumed. Symlinks/special files are refused. Backup and restore require a loaded unit in a stable active or inactive state. Restore checks again before replacing the root. Local restore verifies SHA256, uses safe tar extraction and stages a new root while preserving the old one. R2 restore downloads to the VM, verifies the operator-provided original backup SHA256, then uses that flow. Restore remains stopped and has a two-rename crash window. File history, previous roots, audit and vault backups require operator retention/monitoring.
 
+### Version migration
+
+`migrate` moves a server to a newer release, or from vanilla to Paper/Purpur, or between Paper and Purpur. It never moves a server to an older release, because Minecraft cannot open a world saved by a newer one. It also refuses any move to or from Fabric, and from Paper or Purpur to vanilla: mods and plugins do not carry over, and vanilla cannot read Paper's split Nether and End.
+
+The migration runs in this order, so the server stays up while the new JAR downloads:
+1. Resolve the new JAR upstream, download it and verify its checksum. Install the required Java if it is missing.
+2. Stop the server and archive the whole tree into the normal backup folder.
+3. Swap `server.jar` and update the unit's `ExecStart` Java.
+4. Record `previous` (the old release and the archive) in the server record.
+5. Start the server again if it was running, and wait for Done.
+
+If any step fails before the swap, the staged JAR is removed and the old release starts again.
+
+`rollback:true` restores the pre-migration archive through the normal restore flow, then puts back the previous Java and record. Restore keeps the migrated tree as a previous root.
+
+Backup retention can prune the pre-migration archive. Rollback then refuses and names the missing file. Plugins, mods and the Paper bridge are only listed as warnings; the operator must check that each one supports the new release. The VM agent embeds `remote.py`, so a VM needs an agent built with this action.
+
 ## VM agent (Jenkins-style inbound agent)
 
-After a VM is added (SSH fingerprint and credentials checked), the only thing SSH does is install **mcm-vm-agent**. Every later operation goes through the agent, and the API refuses jobs for a VM whose agent is not connected (`409`). Cloudflare actions run on the Panel and are not affected.
+After a VM is added (SSH fingerprint and credentials checked), the only thing SSH does is install **mcm-vm-agent**. Every later operation goes through the agent, and the API refuses jobs for a VM whose agent is not connected (`409`). Hosting jobs (Cloudflare, storage) run on the Panel and are not affected.
 
 - **Install (`vm-agent-install`, once per VM, over SSH).**
   - The Panel ships the binary for the VM's architecture, built into the Panel image (`MCM_AGENT_BUNDLE`), together with a client certificate from the vault CA (CN `mcm-vm-agent-<host>`) and a 64-hex token. For Paper 1.21.x servers it also ships the Paper bridge.

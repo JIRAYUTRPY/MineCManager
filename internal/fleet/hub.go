@@ -366,3 +366,24 @@ func (t nodeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, r.Context().Err()
 	}
 }
+
+// NodeServer is the live description (platform, version, …) of a Fleet node's server, from its
+// VM agent's latest state.
+func (s *Service) NodeServer(node string) (agentproto.Server, bool) {
+	s.nodeMu.Lock()
+	target, ok := s.nodes[node]
+	s.nodeMu.Unlock()
+	if !ok {
+		return agentproto.Server{}, false
+	}
+	st, ok := s.hub.state(target[0])
+	if !ok {
+		return agentproto.Server{}, false
+	}
+	for _, sv := range st.Servers {
+		if sv.Server == target[1] {
+			return sv, true
+		}
+	}
+	return agentproto.Server{}, false
+}

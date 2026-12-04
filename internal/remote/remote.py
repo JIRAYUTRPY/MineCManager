@@ -269,6 +269,25 @@ def vm_agent_install(q):
     log('mcm-vm-agent เริ่มทำงานและกำลังต่อออกไปหา Panel')
     return {'agent':'started','host':host,'servers':servers,'bridge':bool(jar)}
 
+def download_jar(url, checksum, algorithm, dest):
+    """Download an upstream server JAR to dest, verifying size, checksum and that it is a JAR."""
+    with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':UA}),timeout=120) as response, open(dest,'wb') as f:
+        size=0; digest=hashlib.new(algorithm); total=int(getattr(response,'headers',{}).get('Content-Length') or 0); step=0
+        log('ดาวน์โหลด server.jar'+(' ('+str(round(total/1048576,1))+' MiB)' if total else ''))
+        while True:
+            chunk=response.read(1024*1024)
+            if not chunk: break
+            size+=len(chunk)
+            mark=size*10//total if total else size//(16*1048576)
+            if mark>step: step=mark;log('ดาวน์โหลดแล้ว '+str(round(size/1048576,1))+' MiB'+(' ('+str(min(100,size*100//total))+'%)' if total else ''))
+            if size>512*1024*1024: raise ValueError('JAR exceeds 512 MiB')
+            digest.update(chunk); f.write(chunk)
+    if checksum and digest.hexdigest()!=checksum: raise ValueError('upstream JAR checksum mismatch')
+    log('ตรวจ '+algorithm+' checksum ของ JAR ถูกต้อง' if checksum else 'upstream ไม่มี checksum ให้ตรวจ')
+    import zipfile
+    with zipfile.ZipFile(dest) as z:
+        if 'META-INF/MANIFEST.MF' not in z.namelist(): raise ValueError('invalid JAR')
+
 def deploy(q):
     sid = ident(q['server']); root = BASE / sid; port = int(q['port']); ram = int(q['ram_mb'])
     if q.get('eula') is not True: raise ValueError('explicit Minecraft EULA acceptance required')
@@ -293,22 +312,7 @@ def deploy(q):
     BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
     root.mkdir(mode=0o750)
     try:
-        with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':UA}),timeout=120) as response, open(root/'server.jar','wb') as f:
-            size=0; digest=hashlib.new(algorithm); total=int(getattr(response,'headers',{}).get('Content-Length') or 0); step=0
-            log('ดาวน์โหลด server.jar'+(' ('+str(round(total/1048576,1))+' MiB)' if total else ''))
-            while True:
-                chunk=response.read(1024*1024)
-                if not chunk: break
-                size+=len(chunk)
-                mark=size*10//total if total else size//(16*1048576)
-                if mark>step: step=mark;log('ดาวน์โหลดแล้ว '+str(round(size/1048576,1))+' MiB'+(' ('+str(min(100,size*100//total))+'%)' if total else ''))
-                if size>512*1024*1024: raise ValueError('JAR exceeds 512 MiB')
-                digest.update(chunk); f.write(chunk)
-        if checksum and digest.hexdigest()!=checksum: raise ValueError('upstream JAR checksum mismatch')
-        log('ตรวจ '+algorithm+' checksum ของ JAR ถูกต้อง' if checksum else 'upstream ไม่มี checksum ให้ตรวจ')
-        import zipfile
-        with zipfile.ZipFile(root/'server.jar') as z:
-            if 'META-INF/MANIFEST.MF' not in z.namelist(): raise ValueError('invalid JAR')
+        download_jar(url, checksum, algorithm, root/'server.jar')
         (root/'eula.txt').write_text('eula=true\n')
         (root/'server.properties').write_text('server-port='+str(port)+'\nonline-mode=true\nenable-rcon=false\n')
         account=pwd.getpwnam('mcm-game')
@@ -350,6 +354,20 @@ def file_action(q):
     atomic(path,data,stat.S_IMODE(oldstat.st_mode));os.chown(path,oldstat.st_uid,oldstat.st_gid)
     return {'sha256':hashlib.sha256(data).hexdigest(),'previous_copy':str(backup)}
 
+def archive(root, target, skip=()):
+    """Archive a stopped server tree to target (+ .sha256) and return its sha256."""
+    # Refuse links/devices so restore has an unambiguous contained tree.
+    for p in root.rglob('*'):
+        if p.name in skip: continue
+        if p.is_symlink() or not (p.is_file() or p.is_dir()): raise ValueError('backup tree contains a link or special file')
+    log('สร้าง archive '+target.name)
+    with tarfile.open(str(target)+'.partial','w:gz') as tar: tar.add(root,arcname='server',filter=lambda m: None if pathlib.PurePath(m.name).name in skip else m)
+    os.replace(str(target)+'.partial',target)
+    with open(target,'rb') as f: sha=hashlib.file_digest(f,'sha256').hexdigest()
+    log('archive '+str(round(target.stat().st_size/1048576,1))+' MiB · sha256 '+sha)
+    atomic(str(target)+'.sha256',sha.encode())
+    return sha
+
 def backup(q):
     sid=ident(q['server']);m=metadata(sid);root=pathlib.Path(m['path']);folder=STATE/'backups'/sid;folder.mkdir(parents=True,exist_ok=True)
     name=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+uuid.uuid4().hex[:8]+'.tar.gz';target=folder/name
@@ -357,17 +375,9 @@ def backup(q):
     if was_active: log('หยุด '+unit(sid)+' ชั่วคราวเพื่อสำรองข้อมูล');run('systemctl','stop',unit(sid))
     try:
         if snapshot_active(sid): raise ValueError('server did not stop')
-        # Refuse links/devices so restore has an unambiguous contained tree.
-        for p in root.rglob('*'):
-            if p.is_symlink() or not (p.is_file() or p.is_dir()): raise ValueError('backup tree contains a link or special file')
-        log('สร้าง archive '+name);
-        with tarfile.open(str(target)+'.partial','w:gz') as tar: tar.add(root,arcname='server')
-        os.replace(str(target)+'.partial',target)
+        sha=archive(root,target)
     finally:
         if was_active: log('เริ่ม '+unit(sid)+' อีกครั้ง');run('systemctl','start',unit(sid))
-    with open(target,'rb') as f: sha=hashlib.file_digest(f,'sha256').hexdigest()
-    log('archive '+str(round(target.stat().st_size/1048576,1))+' MiB · sha256 '+sha)
-    atomic(str(target)+'.sha256',sha.encode())
     if q.get('upload_url'):
         log('อัปโหลดไป R2: '+q.get('r2_key',''))
         u=urllib.parse.urlsplit(q['upload_url']);conn=http.client.HTTPSConnection(u.hostname,timeout=180)
@@ -430,6 +440,113 @@ def restore(q):
         return {'restored':name,'previous_root':str(previous),'state':'stopped'}
     finally: shutil.rmtree(stage)
 
+# Platform changes that keep the world and its data: Paper and Purpur read a vanilla world (and split
+# the Nether/End into their own folders); Purpur is a Paper fork. Fabric mods and Bukkit plugins do
+# not carry over, and vanilla cannot read Paper's split dimensions, so other moves are refused.
+PLATFORM_MOVES={('vanilla','paper'),('vanilla','purpur'),('paper','purpur'),('purpur','paper')}
+STAGED='.server.jar.mcm-new'
+
+def release(v):
+    if not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', str(v)): raise ValueError('release version required')
+    return tuple(int(x) for x in str(v).split('.'))
+
+def install_java(java):
+    """Path of the requested JVM, installing the Ubuntu package only when it is missing."""
+    pattern='java-'+str(java)+'-openjdk-*/bin/java'
+    if not list(JVMS.glob(pattern)):
+        if 'ID=ubuntu' not in pathlib.Path('/etc/os-release').read_text(): raise ValueError('automated Java install supports Ubuntu only')
+        log('ติดตั้ง Java '+str(java))
+        run('apt-get','update',live=True)
+        run('env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','openjdk-'+str(java)+'-jre-headless',live=True)
+    candidates=list(JVMS.glob(pattern))
+    if len(candidates)!=1: raise ValueError('unable to locate requested Java runtime')
+    return candidates[0]
+
+def set_unit_java(sid, java_bin):
+    path=UNITS/unit(sid);text=path.read_text()
+    new=re.sub(r'(?m)^ExecStart=\S+',lambda _: 'ExecStart='+str(java_bin),text,count=1)
+    if new==text and ('ExecStart='+str(java_bin)) not in text: raise ValueError('cannot find ExecStart in '+unit(sid))
+    if new!=text: atomic(path,new.encode(),0o644);log('ให้ '+unit(sid)+' ใช้ '+str(java_bin))
+
+def addon_warnings(root, platform, version):
+    folder='mods' if platform=='fabric' else 'plugins'
+    jars=sorted(p.name for p in (root/folder).glob('*.jar')) if (root/folder).is_dir() else []
+    if jars: log('มี '+str(len(jars))+' ไฟล์ใน '+folder+'/ ตรวจว่าทุกตัวรองรับ '+version+' ก่อนให้ผู้เล่นเข้า: '+', '.join(jars[:20]))
+    if 'MineCManagerBridge.jar' in jars and not re.fullmatch(r'1\.21(\.[0-9]+)?',version): log('Paper bridge รองรับ 1.21.x เท่านั้น จะไม่ทำงานบน '+version)
+    return jars
+
+def start_after(sid, start):
+    if not start: log(unit(sid)+' หยุดอยู่ตามเดิม · เริ่มเองเมื่อพร้อม');return None
+    run('systemctl','start',unit(sid),live=True);ready=follow_journal(sid)
+    log('Minecraft พร้อมใช้งาน' if ready else 'ยังไม่พบข้อความ Done · ตรวจ logs หรือย้อนกลับด้วย backup ก่อน migrate')
+    return ready
+
+def migrate(q):
+    """Move a server to a newer release (or a compatible platform), keeping its world.
+    Order: resolve + download + verify the new JAR while the server still runs; then stop, archive
+    the whole tree, swap the JAR (and the unit's Java) and start. The archive is the way back."""
+    sid=ident(q['server']);m=metadata(sid);root=pathlib.Path(m['path'])
+    if q.get('confirm')!=sid: raise ValueError('confirm server ID before migrating')
+    if q.get('rollback') is True: return migrate_rollback(sid,m,root,q)
+    old_platform=m.get('platform');old_version=str(m.get('version',''))
+    platform=q.get('platform') or old_platform;version=str(q.get('version',''))
+    if platform!=old_platform and (old_platform,platform) not in PLATFORM_MOVES:
+        raise ValueError('cannot migrate '+str(old_platform)+' to '+str(platform)+': only vanilla→Paper/Purpur and Paper↔Purpur keep the world and add-ons')
+    if release(version)<release(old_version):
+        raise ValueError('downgrade refused: Minecraft cannot load a world saved by a newer release; restore a backup instead')
+    if still_starting(unit(sid)): raise ValueError(unit(sid)+' is still starting; wait until Minecraft logs Done, then try again')
+    log('ย้าย '+sid+' จาก '+str(old_platform)+' '+old_version+' ไป '+str(platform)+' '+version)
+    url,checksum,algorithm,java,build=resolve(platform,version)
+    if (platform,version,build)==(old_platform,old_version,str(m.get('build',''))): raise ValueError('server already runs this platform, release and build')
+    log('พบ build '+build+' · ต้องใช้ Java '+str(java)+(' (เดิม '+str(m.get('java'))+')' if java!=m.get('java') else ''))
+    java_bin=install_java(java)
+    staged=root/STAGED;was_active=False;stopped=False;swapped=False
+    try:
+        download_jar(url,checksum,algorithm,staged)
+        was_active=snapshot_active(sid)
+        if was_active: log('หยุด '+unit(sid)+' เพื่อ migrate');run('systemctl','stop',unit(sid),live=True);stopped=True
+        if snapshot_active(sid): raise ValueError('server did not stop')
+        folder=STATE/'backups'/sid;folder.mkdir(parents=True,exist_ok=True)
+        name=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+uuid.uuid4().hex[:8]+'.tar.gz'
+        log('สำรองทั้ง server ก่อน migrate (ใช้ย้อนกลับได้)')
+        sha=archive(root,folder/name,skip=(STAGED,))
+        account=pwd.getpwnam('mcm-game');os.chown(staged,account.pw_uid,account.pw_gid);os.chmod(staged,0o640)
+        os.replace(staged,root/'server.jar');swapped=True
+        log('เปลี่ยน server.jar เป็น '+str(platform)+' '+version+' build '+build)
+        if java!=m.get('java'): set_unit_java(sid,java_bin)
+        if old_platform=='vanilla' and platform!='vanilla': log(str(platform)+' จะแยก Nether/End ออกเป็น world_nether และ world_the_end เองตอนเริ่มครั้งแรก')
+        jars=addon_warnings(root,platform,version)
+        previous={k:m.get(k) for k in ('platform','version','build','java','sha256')}|{'backup':name,'backup_sha256':sha}
+        record=m|dict(platform=platform,version=version,build=build,java=java,sha256=hashlib.sha256((root/'server.jar').read_bytes()).hexdigest(),previous=previous)
+        atomic(STATE/'servers'/(sid+'.json'),json.dumps(record).encode())
+        run('systemctl','daemon-reload',live=True)
+    except Exception:
+        staged.unlink(missing_ok=True)
+        # Nothing changed yet: put the server back the way it was.
+        if stopped and not swapped: log('migrate ไม่สำเร็จ เริ่ม '+unit(sid)+' เวอร์ชันเดิมอีกครั้ง');run('systemctl','start',unit(sid))
+        raise
+    ready=start_after(sid,was_active or q.get('start') is True)
+    return record|{'backup':name,'ready':ready,'addons':jars}
+
+def migrate_rollback(sid, m, root, q):
+    """Undo the last migration: restore its pre-migration archive and the previous JAR's Java."""
+    prev=m.get('previous')
+    if not isinstance(prev,dict) or not prev.get('backup'): raise ValueError('no migration to roll back on this server')
+    if not (STATE/'backups'/sid/prev['backup']).exists(): raise ValueError('pre-migration backup '+prev['backup']+' no longer exists (pruned by retention); restore another backup instead')
+    if still_starting(unit(sid)): raise ValueError(unit(sid)+' is still starting; wait until Minecraft logs Done, then try again')
+    java_bin=install_java(prev['java'])
+    was_active=snapshot_active(sid)
+    if was_active: log('หยุด '+unit(sid)+' เพื่อย้อนกลับ');run('systemctl','stop',unit(sid),live=True)
+    log('ย้อน '+sid+' กลับเป็น '+str(prev['platform'])+' '+str(prev['version'])+' จาก '+prev['backup'])
+    result=restore({'server':sid,'backup':prev['backup'],'confirm':sid})
+    set_unit_java(sid,java_bin)
+    record={k:v for k,v in m.items() if k!='previous'}|{k:prev[k] for k in ('platform','version','build','java','sha256')}
+    atomic(STATE/'servers'/(sid+'.json'),json.dumps(record).encode())
+    run('systemctl','daemon-reload',live=True)
+    log('เก็บ server ที่ migrate แล้วไว้ที่ '+result['previous_root']+' (ลบเองเมื่อไม่ต้องการ)')
+    ready=start_after(sid,was_active or q.get('start') is True)
+    return record|{'rolled_back':prev['backup'],'migrated_root':result['previous_root'],'ready':ready}
+
 def main(q):
     if os.geteuid()!=0: raise ValueError('root or sudo access required')
     log('โปรแกรมควบคุมทำงานบน '+socket.gethostname()+' · action '+str(q.get('action')))
@@ -447,6 +564,7 @@ def main(q):
         if action in ('files','read','write'):return file_action(q)
         if action=='backup':return backup(q)
         if action=='restore':return restore(q)
+        if action=='migrate':return migrate(q)
         if action=='r2-restore':return import_r2(q)
         if action=='backups':
             sid=ident(q['server']);return {'backups':[{'name':p.name,'bytes':p.stat().st_size} for p in (STATE/'backups'/sid).glob('*.tar.gz')]}

@@ -25,7 +25,7 @@ function renderJobs() {
   $('jobRows').replaceChildren(
     ...rows.map((j) => {
       const tr = document.createElement('tr');
-      for (const value of [(j.host || 'Cloudflare') + ' / ' + j.action, j.status, new Date(j.created).toLocaleString()]) {
+      for (const value of [(j.host || 'Panel') + ' / ' + j.action, j.status, new Date(j.created).toLocaleString()]) {
         const td = document.createElement('td');
         if (value === j.status) {
           const badge = document.createElement('span');
@@ -42,7 +42,7 @@ function renderJobs() {
       b.textContent = 'ดู';
       b.onclick = run(async () => show(await api('jobs/' + j.id)));
       l.textContent = 'Console';
-      l.onclick = () => follow(j.id, (j.host || 'Cloudflare') + ' / ' + j.action);
+      l.onclick = () => follow(j.id, (j.host || 'Panel') + ' / ' + j.action);
       td.append(b, ' ', l);
       tr.append(td);
       return tr;
@@ -55,11 +55,11 @@ async function jobs() {
   renderJobs();
 }
 async function job(action, input = {}, wait = false) {
-  const cloud = ['dns', 'r2-list', 'r2-download'].includes(action);
+  const cloud = Panel.panelJobs.includes(action);
   if (!cloud && !v('host')) throw Error('เลือก VM ก่อน');
   const j = await api('jobs', 'POST', { host: cloud ? '' : v('host'), action, input });
   show(j);
-  follow(j.id, (j.host || 'Cloudflare') + ' / ' + action);
+  follow(j.id, (j.host || 'Panel') + ' / ' + action);
   if (!wait) return j;
   const result = await Panel.waitJob(j.id);
   show(result);
@@ -264,34 +264,44 @@ function renderMetrics(m) {
     })
   );
 }
-// Release picker: newest first from the Panel's cached upstream list. If the Panel cannot reach
-// the platform API, the picker turns into a text box so a release can still be typed.
-let versionSeq = 0;
-async function loadVersions() {
-  if (!$('version')) return;
-  const seq = ++versionSeq;
+// Release pickers: newest first from the Panel's cached upstream list. If the Panel cannot reach
+// the platform API, the picker turns into a text box so a release can still be typed. `min` keeps
+// only releases at or above it (a world never moves to an older release).
+const releaseParts = (r) => r.split('.').map(Number);
+const releaseCmp = (a, b) => {
+  const x = releaseParts(a),
+    y = releaseParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
+};
+const versionSeq = {};
+async function fillVersions(id, platform, min = '') {
+  if (!$(id)) return;
+  const seq = (versionSeq[id] = (versionSeq[id] || 0) + 1);
   let list;
   try {
-    list = (await api('versions?platform=' + v('platform'))).versions;
+    list = (await api('versions?platform=' + platform)).versions;
   } catch {
-    if (seq !== versionSeq || $('version').tagName === 'INPUT') return;
+    if (seq !== versionSeq[id] || $(id).tagName === 'INPUT') return;
     const input = document.createElement('input');
-    input.id = 'version';
+    input.id = id;
     input.placeholder = 'โหลดรายการไม่ได้ พิมพ์เอง เช่น 1.21.11';
-    $('version').replaceWith(input);
+    $(id).replaceWith(input);
     return;
   }
-  if (seq !== versionSeq) return;
-  let picker = $('version');
+  if (seq !== versionSeq[id]) return;
+  let picker = $(id);
   if (picker.tagName !== 'SELECT') {
     picker = document.createElement('select');
-    picker.id = 'version';
-    $('version').replaceWith(picker);
+    picker.id = id;
+    $(id).replaceWith(picker);
   }
   const keep = picker.value;
-  picker.replaceChildren(...list.map((r, i) => new Option(i ? r : r + ' (ล่าสุด)', r)));
+  if (min) list = list.filter((r) => releaseCmp(r, min) >= 0);
+  picker.replaceChildren(...list.map((r, i) => new Option(r + (i ? '' : ' (ล่าสุด)') + (r === min ? ' (ปัจจุบัน · อัปเดต build)' : ''), r)));
   if (list.includes(keep)) picker.value = keep;
 }
+const loadVersions = () => $('platform') && fillVersions('version', v('platform'));
 $('platform')?.addEventListener('change', loadVersions);
 loadVersions();
 async function displayMetrics() {
@@ -307,7 +317,15 @@ bind('deploy', async () => {
   const sid = v('serverID');
   await job(
     'deploy',
-    { server: sid, platform: v('platform'), version: v('version'), ram_mb: Number(v('ram')), port: Number(v('gamePort')), eula: true },
+    {
+      server: sid,
+      platform: v('platform'),
+      version: v('version'),
+      ram_mb: Number(v('ram')),
+      port: Number(v('gamePort')),
+      eula: true,
+      ...(v('deployZone') ? { dns_zone: v('deployZone'), dns_name: v('deploySub') } : {})
+    },
     true
   );
   pickAfterUpdate = sid;
@@ -328,10 +346,52 @@ const serverUnit = (sid) => 'mcm-' + sid + '.service';
 function pickServer(sid) {
   $('service').value = serverUnit(sid);
   for (const tr of $('serverRows').children) tr.setAttribute('aria-selected', String(tr.dataset.server === sid));
+  renderMigrate();
 }
+// Migrate card: follows the picked server. Platform moves mirror remote.py's PLATFORM_MOVES.
+let serverList = [],
+  migrateKey = '';
+const platformMoves = { vanilla: ['vanilla', 'paper', 'purpur'], paper: ['paper', 'purpur'], purpur: ['purpur', 'paper'], fabric: ['fabric'] };
+const pickedServer = () => serverList.find((sv) => serverUnit(sv.server) === v('service'));
+function renderMigrate() {
+  if (!$('migrateCard')) return;
+  const sv = pickedServer(),
+    prev = sv?.previous;
+  $('migrateFrom').textContent = sv ? sv.server + ' ใช้ ' + sv.platform + ' ' + sv.version + (sv.build ? ' (build ' + sv.build + ')' : '') : 'เลือก server จากตารางด้านบน';
+  $('migrateRollback').hidden = !prev;
+  if (prev) $('migrateRollback').textContent = 'ย้อนกลับเป็น ' + prev.platform + ' ' + prev.version;
+  // Rebuild the pickers only when the server or its release changed, so a choice in progress stays.
+  const key = sv ? sv.server + '/' + sv.platform + '/' + sv.version : '';
+  if (key === migrateKey) return;
+  migrateKey = key;
+  const moves = platformMoves[sv?.platform] || [];
+  $('migratePlatform').replaceChildren(...moves.map((p) => new Option(p === sv.platform ? p + ' (เดิม)' : p, p)));
+  if (sv) fillVersions('migrateVersion', sv.platform, sv.version);
+}
+$('migratePlatform')?.addEventListener('change', () => {
+  const sv = pickedServer();
+  if (sv) fillVersions('migrateVersion', v('migratePlatform'), sv.version);
+});
+bind('migrate', async () => {
+  const sv = pickedServer();
+  if (!sv) throw Error('เลือก server จากตารางก่อน');
+  const to = v('migratePlatform') + ' ' + v('migrateVersion');
+  const msg = 'เปลี่ยน ' + sv.server + ' จาก ' + sv.platform + ' ' + sv.version + ' เป็น ' + to + '\nระบบจะสำรองทั้ง server ก่อน และหยุด server ระหว่างเปลี่ยน\nพิมพ์ Server ID เพื่อยืนยัน';
+  if ((await Panel.askText(msg)) !== sv.server) return;
+  await job('migrate', { server: sv.server, platform: v('migratePlatform'), version: v('migrateVersion'), confirm: sv.server }, true);
+});
+bind('migrateRollback', async () => {
+  const sv = pickedServer(),
+    prev = sv?.previous;
+  if (!prev) return;
+  const msg = 'ย้อน ' + sv.server + ' กลับเป็น ' + prev.platform + ' ' + prev.version + ' ด้วย backup ' + prev.backup + '\nสิ่งที่เกิดหลัง migrate (เช่น สิ่งก่อสร้างใหม่) จะไม่อยู่ใน world ที่กู้คืน แต่ระบบเก็บ server ที่ migrate แล้วไว้ให้\nพิมพ์ Server ID เพื่อยืนยัน';
+  if ((await Panel.askText(msg)) !== sv.server) return;
+  await job('migrate', { server: sv.server, rollback: true, confirm: sv.server }, true);
+});
 function renderServers(st) {
   if (!$('serverRows')) return;
   const list = st?.servers || [];
+  serverList = list;
   $('serverRows').replaceChildren(
     ...list.map((sv) => {
       const tr = document.createElement('tr'),
@@ -366,6 +426,7 @@ function renderServers(st) {
     pickAfterUpdate = '';
   } else if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
   else if (list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(v('service').slice(4, -8));
+  else renderMigrate();
 }
 function agentBanner() {
   let b = $('agentBanner');
@@ -466,35 +527,6 @@ bind('runCommand', async () => {
   if (await Panel.askText('คำสั่งนี้รันระดับ root บน ' + v('host') + ' พิมพ์ ROOT เพื่อยืนยัน') === 'ROOT')
     return job('command', { command: $('command').value, confirm: 'ROOT' }, true);
 });
-bind('saveCloud', async () => {
-  await api('cloud', 'PUT', {
-    token: v('cfToken'),
-    account: v('account'),
-    bucket: v('bucket'),
-    access_key: v('accessKey'),
-    secret_key: v('secretKey')
-  });
-  for (const id of ['cfToken', 'accessKey', 'secretKey']) $(id).value = '';
-  show(await api('cloud'));
-});
-bind('cloudStatus', async () => show(await api('cloud')));
-bind('zones', async () => show(await api('zones')));
-bind('saveDNS', async () => {
-  if (!await Panel.ask('เปลี่ยน Cloudflare DNS ของ ' + v('dnsName') + '?')) return;
-  return job(
-    'dns',
-    {
-      zone: v('zone'),
-      name: v('dnsName'),
-      type: v('dnsType'),
-      content: v('dnsContent'),
-      record_id: v('recordID'),
-      web: $('webProxy').checked,
-      ...(v('dnsType') === 'SRV' ? { data: JSON.parse($('srv').value) } : {})
-    },
-    true
-  );
-});
 bind('backupNow', async () => {
   if (await Panel.ask('หยุด server ชั่วคราวเพื่อสำรอง แล้วเริ่มกลับ?'))
     return job('backup', { server: v('serverID'), retain: Number(v('retain')), r2: $('r2').checked });
@@ -530,6 +562,18 @@ bind('r2Restore', async () => {
   if (await Panel.askText('พิมพ์ Server ID เพื่อยืนยัน restore จาก R2') === sid)
     return job('r2-restore', { server: sid, key: v('r2Key'), sha256: v('r2SHA'), confirm: sid });
 });
+// With a Cloudflare account connected, the deploy form offers a game domain and backups name the
+// configured storage.
+if ($('deployZone') || $('storageName'))
+  api('cloud')
+    .then(async (c) => {
+      if ($('storageName') && c.storage?.ready) $('storageName').textContent = '(' + c.storage.provider_name + ' · ' + c.storage.bucket + ')';
+      if (!$('deployZone') || !c.connected) return;
+      const { zones } = await api('zones');
+      for (const z of zones) $('deployZone').append(new Option(z.name, z.id));
+      $('deployDomain').hidden = !zones.length;
+    })
+    .catch(() => {});
 bind('refreshJobs', jobs);
 $('jobStatus')?.addEventListener('change', renderJobs);
 if ($('jobRows'))

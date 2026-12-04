@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"github.com/JIRAYUTRPY/MineCManager/internal/accounts"
 	"github.com/JIRAYUTRPY/MineCManager/internal/agentproto"
 	"github.com/JIRAYUTRPY/MineCManager/internal/fleet"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,9 +31,64 @@ import (
 type releaseLists struct{}
 
 func (releaseLists) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "api.cloudflare.com" {
+		rec := httptest.NewRecorder()
+		browserCloudflare.ServeHTTP(rec, r)
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	}
 	body := `{"versions":{"1.21":["1.21.11","1.21.10","1.21.11-rc3"],"26.1":["26.1.2"]}}`
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 }
+
+// browserCloudflare is a minimal Cloudflare API for the Hosting page: one account, one zone,
+// DNS records in memory, R2 and Tunnel listings.
+var browserCloudflare = func() http.Handler {
+	var mu sync.Mutex
+	records := map[string]map[string]any{}
+	zone := strings.Repeat("e", 32)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		ok := func(v any) { json.NewEncoder(w).Encode(map[string]any{"success": true, "result": v}) }
+		if r.Header.Get("Authorization") != "Bearer browser-cloudflare-token-123" {
+			w.WriteHeader(403)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []map[string]any{{"code": 9109, "message": "Invalid access token"}}})
+			return
+		}
+		p := strings.TrimPrefix(r.URL.Path, "/client/v4")
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case p == "/accounts":
+			ok([]map[string]string{{"id": strings.Repeat("a", 32), "name": "Browser Co"}})
+		case p == "/user/tokens/verify":
+			ok(map[string]string{"id": "tokid", "status": "active"})
+		case p == "/zones":
+			ok([]map[string]string{{"id": zone, "name": "example.net"}})
+		case p == "/zones/"+zone:
+			ok(map[string]string{"id": zone, "name": "example.net"})
+		case strings.HasPrefix(p, "/zones/"+zone+"/dns_records") && r.Method == "GET":
+			out := []map[string]any{}
+			for _, rec := range records {
+				if rec["type"] == r.URL.Query().Get("type") && rec["name"] == r.URL.Query().Get("name") {
+					out = append(out, rec)
+				}
+			}
+			ok(out)
+		case strings.HasPrefix(p, "/zones/"+zone+"/dns_records"):
+			body["id"] = fmt.Sprintf("%032d", len(records)+1)
+			records[body["id"].(string)] = body
+			ok(body)
+		case strings.HasSuffix(p, "/cfd_tunnel"), strings.HasSuffix(p, "/r2/buckets"):
+			ok(map[string]any{"buckets": []map[string]string{{"name": "mc-backups"}}})
+		default:
+			w.WriteHeader(404)
+			json.NewEncoder(w).Encode(map[string]any{"success": false})
+		}
+	})
+}()
 
 type browserRunner struct {
 	mu      sync.Mutex
@@ -59,7 +117,11 @@ func (b *browserRunner) fakeAgent(q map[string]any) {
 			b.mu.Lock()
 			servers := []agentproto.Server{}
 			for _, sv := range b.servers {
-				servers = append(servers, agentproto.Server{Server: sv["server"].(string), Platform: sv["platform"].(string), Version: sv["version"].(string), Port: 25565, RAMMB: 2048, Active: true, UnitState: "active"})
+				one := agentproto.Server{Server: sv["server"].(string), Platform: sv["platform"].(string), Version: sv["version"].(string), Port: 25565, RAMMB: 2048, Active: true, UnitState: "active"}
+				if prev, ok := sv["previous"].(*agentproto.ServerPrevious); ok {
+					one.Previous = prev
+				}
+				servers = append(servers, one)
 			}
 			b.mu.Unlock()
 			st := &agentproto.State{At: time.Now(), Metrics: agentproto.Metrics{CPUCount: 4, CPUPercent: 12, RAMTotal: 8 << 30, RAMAvailable: 6 << 30, DiskTotal: 80 << 30, DiskFree: 60 << 30, UptimeSeconds: 3600}, Servers: servers}
@@ -123,6 +185,20 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 		out = map[string]any{"server": q["server"], "platform": q["platform"], "note": "service started"}
 	case "backup":
 		out = map[string]any{"backup": "20261116T010000Z-12345678.tar.gz", "sha256": "test-checksum"}
+	case "migrate":
+		for _, sv := range b.servers {
+			if sv["server"] != q["server"] || q["confirm"] != q["server"] {
+				continue
+			}
+			if prev, ok := sv["previous"].(*agentproto.ServerPrevious); ok && q["rollback"] == true {
+				sv["platform"], sv["version"] = prev.Platform, prev.Version
+				delete(sv, "previous")
+			} else if q["rollback"] != true {
+				sv["previous"] = &agentproto.ServerPrevious{Platform: sv["platform"].(string), Version: sv["version"].(string), Backup: "20261116T020000Z-87654321.tar.gz"}
+				sv["platform"], sv["version"] = q["platform"], q["version"]
+			}
+			out = map[string]any{"server": sv["server"], "version": sv["version"]}
+		}
 	}
 	raw, e := json.Marshal(out)
 	return raw, e
@@ -180,7 +256,7 @@ func TestFleetBrowser(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { users.Close() })
-	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read"}}}}}
+	s := &server{accounts: users, audit: f, configPath: filepath.Join(dir, "panel.json"), cfg: config{Keys: []keyConfig{{ID: "bootstrap", SHA256: hex.EncodeToString(digest[:]), Scopes: []string{"admin:keys", "admin:fleet", "nodes:read", "plugins:read", "plugins:write"}}}}}
 	bundle := t.TempDir()
 	os.WriteFile(filepath.Join(bundle, "mcm-vm-agent-linux-amd64"), []byte("agent"), 0o755)
 	t.Setenv("MCM_AGENT_BUNDLE", bundle)
@@ -188,6 +264,25 @@ func TestFleetBrowser(t *testing.T) {
 	s.fleet = &fleet.Service{Store: store, Runner: runner, Guard: s.fleetGuard, Client: &http.Client{Transport: releaseLists{}}, Audit: func(actor, host, action, phase string, status int) error {
 		return s.record(auditEvent{KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 	}}
+	// A stand-in for Modrinth (search, versions and its CDN) behind the plugin catalog.
+	jar := []byte("catalog jar")
+	jarSum := sha512.Sum512(jar)
+	var catalogSrv *httptest.Server
+	catalogSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search":
+			json.NewEncoder(w).Encode(map[string]any{"hits": []map[string]any{{"project_id": "AAAAAAAA", "slug": "luckperms", "title": "LuckPerms", "description": "Permissions", "downloads": 1234}}})
+		case strings.HasSuffix(r.URL.Path, "/version"):
+			json.NewEncoder(w).Encode([]any{map[string]any{"version_number": "5.5", "files": []map[string]any{{"url": catalogSrv.URL + "/LuckPerms.jar", "filename": "LuckPerms.jar", "primary": true, "size": len(jar), "hashes": map[string]string{"sha512": hex.EncodeToString(jarSum[:])}}}}})
+		default:
+			w.Write(jar)
+		}
+	}))
+	defer catalogSrv.Close()
+	oldAPI, oldCDN, oldHTTP := modrinthAPI, modrinthCDN, catalogHTTP
+	catalogURL, _ := url.Parse(catalogSrv.URL)
+	modrinthAPI, modrinthCDN, catalogHTTP = catalogSrv.URL, map[string]bool{catalogURL.Hostname(): true}, catalogSrv.Client()
+	defer func() { modrinthAPI, modrinthCDN, catalogHTTP = oldAPI, oldCDN, oldHTTP }()
 	s.fleet.OnAgent = s.registerFleetNode
 	s.fleet.RequireAgent = true
 	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(s.fleet.ServeAgent))

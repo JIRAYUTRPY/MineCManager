@@ -39,13 +39,20 @@ type Service struct {
 	hub          hub
 	nodeMu       sync.Mutex
 	nodes        map[string][2]string // Fleet node ID → host, server
+	// Hosting: optional Cloudflare OAuth client, and the cloudflared sidecar's token file and
+	// the origin URL it forwards to (the Panel's tunnel listener).
+	OAuthClientID, OAuthScopes, OAuthRedirect string
+	TunnelTokenFile, TunnelOrigin             string
+	TunnelPoll                                time.Duration
+	caps                                      capCache
+	oauth                                     oauthState
 }
 
 // cloudActions run on the Panel itself; every other action runs on a VM.
-var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true}
+var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -166,16 +173,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		reply(w, 200, map[string]any{"platform": platform, "versions": list})
 		return
 	}
-	if path == "zones" && r.Method == "GET" {
-		s.Store.mu.Lock()
-		cloud := s.Store.data.Cloud
-		s.Store.mu.Unlock()
-		b, e := s.cloudflare(r.Context(), cloud, "GET", "/zones?per_page=50", nil)
-		if e != nil {
-			http.Error(w, e.Error(), 502)
-			return
-		}
-		reply(w, 200, b)
+	if s.handleCloud(w, r, actor, path) {
 		return
 	}
 	s.Store.mu.Lock()
@@ -204,6 +202,7 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		delete(s.Store.data.Hosts, id)
 		delete(s.Store.data.Agents, id)
+		s.Store.data.queueDNS(id, "dns-unbind", actor)
 		defer func() { s.hub.drop(id); go s.ensureTunnels() }()
 		for k, sc := range s.Store.data.Schedules {
 			if sc.Host == id {
@@ -243,7 +242,9 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			http.Error(w, "invalid action", 400)
 			return
 		}
-		if q.Action != "dns" && q.Action != "r2-list" && q.Action != "r2-download" {
+		if cloudActions[q.Action] {
+			q.Host = ""
+		} else {
 			if _, ok := s.Store.data.Hosts[q.Host]; !ok {
 				http.Error(w, "unknown host", 400)
 				return
@@ -276,37 +277,6 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		go s.hub.notify()
 		mutate = true
 		status = 202
-	case path == "cloud" && r.Method == "GET":
-		c := s.Store.data.Cloud
-		result = map[string]any{"account": c.Account, "bucket": c.Bucket, "dns_configured": c.Token != "", "r2_configured": c.AccessKey != "" && c.SecretKey != ""}
-	case path == "cloud" && r.Method == "PUT":
-		var c Cloud
-		if decode(w, r, &c) != nil {
-			http.Error(w, "invalid cloud configuration", 400)
-			return
-		}
-		if c.Account != "" && !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(c.Account) {
-			http.Error(w, "invalid Cloudflare account ID", 400)
-			return
-		}
-		if c.Bucket != "" && !regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`).MatchString(c.Bucket) {
-			http.Error(w, "invalid bucket", 400)
-			return
-		}
-		// Empty secret fields retain the previous secret so forms never echo credentials.
-		old := s.Store.data.Cloud
-		if c.Token == "" {
-			c.Token = old.Token
-		}
-		if c.AccessKey == "" {
-			c.AccessKey = old.AccessKey
-		}
-		if c.SecretKey == "" {
-			c.SecretKey = old.SecretKey
-		}
-		s.Store.data.Cloud = c
-		result = map[string]bool{"saved": true}
-		mutate = true
 	case path == "schedules" && r.Method == "GET":
 		result = s.Store.data.Schedules
 	case path == "schedules" && r.Method == "PUT":
@@ -415,7 +385,7 @@ func (s *Service) tick(ctx context.Context) {
 	s.hub.notify()
 	started := time.Now()
 	s.logOpen(j.ID, "", "running")
-	s.logAdd(j.ID, "เริ่มงาน "+j.Action+" บน "+firstNonEmpty(j.Host, "Cloudflare")+" โดย "+j.Actor)
+	s.logAdd(j.ID, "เริ่มงาน "+j.Action+" บน "+firstNonEmpty(j.Host, "Panel")+" โดย "+j.Actor)
 	var result json.RawMessage
 	var e error
 	if !s.Guard(j.Actor) {
@@ -426,11 +396,27 @@ func (s *Service) tick(ctx context.Context) {
 	if e == nil {
 		jobCtx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 		jobCtx = withLog(jobCtx, s.logSink(j.ID))
-		switch j.Action {
-		case "dns":
+		if cloudActions[j.Action] || j.Action == "backup" || j.Action == "r2-restore" {
+			cloud, e = s.freshCloud(jobCtx)
+		}
+		switch {
+		case e != nil:
+		case j.Action == "dns":
 			result, e = s.dns(jobCtx, cloud, j.Input)
-		case "r2-list", "r2-download":
+		case j.Action == "r2-list" || j.Action == "r2-download":
 			result, e = s.r2Read(jobCtx, cloud, j.Input, j.Action)
+		case j.Action == "dns-bind":
+			result, e = s.dnsBind(jobCtx, cloud, j.Input)
+		case j.Action == "dns-unbind":
+			result, e = s.dnsUnbind(jobCtx, cloud, j.Input)
+		case j.Action == "tunnel-setup":
+			result, e = s.tunnelSetup(jobCtx, cloud, j.Input)
+		case j.Action == "tunnel-remove":
+			result, e = s.tunnelRemove(jobCtx, cloud)
+		case j.Action == "panel-dns":
+			result, e = s.panelDNS(jobCtx, cloud, j.Input)
+		case j.Action == "storage-test":
+			result, e = s.storageTest(jobCtx, cloud)
 		default:
 			if !exists {
 				e = errors.New("host removed")
@@ -440,6 +426,9 @@ func (s *Service) tick(ctx context.Context) {
 			for k, v := range j.Input {
 				input[k] = v
 			}
+			// The game domain is the Panel's business; the VM never sees it.
+			delete(input, "dns_zone")
+			delete(input, "dns_name")
 			if j.Action == "backup" && input["r2"] == true {
 				server, _ := input["server"].(string)
 				if !idPattern.MatchString(server) {
@@ -448,7 +437,7 @@ func (s *Service) tick(ctx context.Context) {
 				}
 				key := "minecmanager/" + h.ID + "/" + server + "/" + j.ID + ".tar.gz"
 				var u string
-				logf(jobCtx, "สร้าง R2 presigned upload URL สำหรับ %s (ไม่แสดง URL)", key)
+				logf(jobCtx, "สร้าง presigned upload URL ของ %s สำหรับ %s (ไม่แสดง URL)", storageProviderName(cloud.Storage.Provider), key)
 				u, e = uploadURL(jobCtx, cloud, key)
 				if e != nil {
 					break
@@ -458,7 +447,7 @@ func (s *Service) tick(ctx context.Context) {
 			}
 			if j.Action == "r2-restore" {
 				var raw json.RawMessage
-				logf(jobCtx, "สร้าง R2 presigned download URL (ไม่แสดง URL)")
+				logf(jobCtx, "สร้าง presigned download URL (ไม่แสดง URL)")
 				raw, e = s.r2Read(jobCtx, cloud, input, "r2-download")
 				if e != nil {
 					break
@@ -515,6 +504,11 @@ func (s *Service) tick(ctx context.Context) {
 		s.Store.data.Jobs[index].Error = e.Error()
 	} else {
 		s.Store.data.Jobs[index].Result = result
+		// A deploy with a domain chains its DNS job (a DNS failure never fails the deploy).
+		if zone := stringField(j.Input, "dns_zone"); j.Action == "deploy" && zone != "" {
+			in := map[string]any{"action": "dns-bind", "host": j.Host, "server": j.Input["server"], "zone": zone, "name": stringField(j.Input, "dns_name"), "port": j.Input["port"]}
+			s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: newID(), Action: "dns-bind", Input: in, Status: "queued", Actor: j.Actor, Created: finished})
+		}
 	}
 	// Persisted console tails are kept only for recent jobs to bound the vault size.
 	for i := 0; i < len(s.Store.data.Jobs)-200; i++ {

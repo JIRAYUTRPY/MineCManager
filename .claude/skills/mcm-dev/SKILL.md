@@ -13,7 +13,7 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 | `cmd/panel/main.go` | `server`, `config` (panel.json keys/nodes), `scopes` map (l.68, **add new scope here**), `validate`, `authorize(r,scope)`, `allowedNode`, audit `record`, `handleAPI` (proxy /v1/* to agents, /v1/fleet/* → fleet.Service), `main` |
 | `cmd/panel/accounts.go` | browser sessions/cookies, login limiter, `handle` entry, `accountAPI`: /v1/auth/{session,bootstrap,login,logout}, /v1/me/{password,preferences/<page>}, /v1/manage/{users,roles} (needs `users:manage`) |
 | `cmd/panel/ui.go` | `pages` table (ID, Path, Title, Group, Scopes, pref Fields) → nav + access; `//go:embed web/*` |
-| `cmd/panel/web/` | `layout.html` shell; `app.js` shared; `fleet.{html,js}`, `nodes.{html,js}`, `manage.{html,js}`, `panel.css` (vanilla JS) |
+| `cmd/panel/web/` | `layout.html` shell; `app.js` shared; `fleet.{html,js}`, `hosting.js`, `nodes.{html,js}`, `manage.{html,js}`, `panel.css` (vanilla JS) |
 | `cmd/panel/admin.go` | keys/node registration admin API, atomic `persist`, audit page |
 | `cmd/panel/updates.go` + `internal/updates` | GitHub release update targets (/v1/fleet/updates, update-targets) |
 | `cmd/panel/init.go` | first-run init (admin-key.txt, vault.key) |
@@ -22,8 +22,9 @@ Go 1.25 monorepo, module `github.com/JIRAYUTRPY/MineCManager`. UI text is Thai. 
 | `internal/fleet/service.go` | `Service.Handle` routes /v1/fleet/{hosts,hosts/test,discover,zones,jobs,cloud,schedules}; `Run`/`tick` = single durable job worker + schedules |
 | `internal/fleet/store.go` | AES-GCM vault state: Host, Cloud, Job, Schedule; `publicHost/publicJob` redact secrets |
 | `internal/fleet/logs.go` | live console: `logf(ctx,…)` sink, per-job bounded log, `GET /v1/fleet/logs/<id>?since=N` (not audited); remote.py `log()` → `MCM_LOG` stdout frames, `run(..., live=True)` streams cmd output (no secrets!) |
-| `internal/fleet/{ssh,enrollment,cloud}.go` | SSH runner w/ pinned fingerprint; host enroll/probe; Cloudflare DNS + R2 presign |
-| `internal/remote/remote.py` | **embedded** Python run on VM via sudo; stdin frame `MCM_INPUT_V1`+JSON; `main(q)` dispatches `action`: metrics, servers, deploy, files/read/write, backup, restore, r2-restore, backups, service, command |
+| `internal/fleet/{ssh,enrollment}.go` | SSH runner w/ pinned fingerprint; host enroll/probe (public IP change re-queues dns-bind) |
+| `internal/fleet/{cloudflare,cloudapi,hosting,storage}.go` | Hosting page: CF token/OAuth + capabilities, /v1/fleet/cloud* + zones routes, dns-bind/unbind, tunnel-setup/remove (token file for the compose `cloudflared` sidecar), panel-dns, R2/S3/custom storage (`storageClient`, derived R2 keys). Panel-side jobs listed in `cloudActions` + `Panel.panelJobs` (app.js). Docs: docs/hosting-th.md |
+| `internal/remote/remote.py` | **embedded** Python run on VM via sudo; stdin frame `MCM_INPUT_V1`+JSON; `main(q)` dispatches `action`: metrics, servers, deploy, files/read/write, backup, restore, r2-restore, migrate (+rollback), backups, service, command |
 | `cmd/vm-agent/` | **mcm-vm-agent** (root, 1/VM): dials out to the Panel (WebSocket+mTLS), streams `state`, runs jobs with `remote.py`, tails journals, hosts `internal/agentapi` per server |
 | `internal/agentapi/` | per-server agent API (plugins, config, snapshots/backup, metrics, jar validation, paper proxy); `cmd/agent` = standalone per-server agent |
 | `internal/agentproto/` | stdlib WebSocket + agent message types (`hello/state/job.*/tail/http.*`) |

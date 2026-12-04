@@ -5,11 +5,19 @@ services:
       dockerfile: Dockerfile.panel
     environment:
       MCM_PANEL_DEPLOYMENT: compose
+      # Hosting page: the Panel hands Cloudflare Tunnel tokens to the cloudflared service below
+      # and accepts tunnel traffic on 9090 (container network only, never published).
+      MCM_TUNNEL_TOKEN_FILE: /tunnel/token
+      MCM_TUNNEL_LISTEN: 0.0.0.0:9090
+      # Optional "sign in with Cloudflare": a public OAuth client registered on your account.
+      MCM_CF_OAUTH_CLIENT_ID: ${MCM_CF_OAUTH_CLIENT_ID:-}
+      MCM_CF_OAUTH_SCOPES: ${MCM_CF_OAUTH_SCOPES:-}
     restart: unless-stopped
     ports:
       - "127.0.0.1:9080:9080"
     volumes:
       - panel-data:/data
+      - tunnel:/tunnel
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -17,5 +25,20 @@ services:
       - no-new-privileges:true
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+  # Runs the Panel's Cloudflare Tunnel once one is enabled on the Hosting page; until then it
+  # waits (restarts) for the token file.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.1
+    command: tunnel --no-autoupdate run --token-file /tunnel/token
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on: [panel]
+    volumes:
+      - tunnel:/tunnel:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
 volumes:
   panel-data:
+  tunnel:

@@ -29,6 +29,9 @@ paths:
                   properties:
                     id: &id001
                       type: string
+                    fleet:
+                      type: boolean
+                      description: Server on a Fleet VM, reached through that VM's agent
         '400':
           description: Invalid request
         '403':

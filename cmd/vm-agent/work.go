@@ -10,8 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,16 +177,24 @@ func (s *serverAPIs) handler(server string) (http.Handler, error) {
 	if h := s.handlers[server]; h != nil {
 		return h, nil
 	}
-	var record struct{ Path string }
+	var record struct{ Path, Platform string }
 	b, err := os.ReadFile(filepath.Join(fleetState, "servers", server+".json"))
 	if err != nil || json.Unmarshal(b, &record) != nil || record.Path == "" {
 		return nil, errors.New("server is not installed on this VM")
+	}
+	// Fabric loads mods from mods/; Paper, Purpur (and Spigot-style servers) load plugins/.
+	dir := "plugins"
+	if record.Platform == "fabric" {
+		dir = "mods"
+	}
+	if err = ensureGameDir(filepath.Join(record.Path, dir)); err != nil {
+		return nil, err
 	}
 	state := filepath.Join(agentState, server)
 	if err = os.MkdirAll(state, 0o700); err != nil {
 		return nil, err
 	}
-	o := agentapi.Options{Token: s.token, Root: record.Path, Service: "mcm-" + server + ".service", StateRoot: state, PaperToken: readEnvValue(paperEnv, "MCM_PAPER_TOKEN")}
+	o := agentapi.Options{Token: s.token, Root: record.Path, Service: "mcm-" + server + ".service", StateRoot: state, PaperToken: readEnvValue(paperEnv, "MCM_PAPER_TOKEN"), PluginDir: dir}
 	if _, err = agentapi.Lock(o); err != nil { // held for the life of the process
 		return nil, err
 	}
@@ -226,4 +236,23 @@ func (a *agent) serveHTTP(conn *agentproto.Conn, m agentproto.Message) {
 		}
 	}
 	_ = conn.WriteMessage(res)
+}
+
+// ensureGameDir creates a plugins/mods directory the game user owns (setgid group mcm-game).
+func ensureGameDir(p string) error {
+	if info, err := os.Lstat(p); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New(filepath.Base(p) + " is not a directory")
+		}
+		return nil
+	}
+	if err := os.Mkdir(p, 0o770); err != nil {
+		return err
+	}
+	if u, err := user.Lookup("mcm-game"); err == nil {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		_ = os.Chown(p, uid, gid)
+	}
+	return os.Chmod(p, 0o770|os.ModeSetgid)
 }

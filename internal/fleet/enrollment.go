@@ -122,6 +122,9 @@ func (s *Service) verifyEnrollment(ctx context.Context, h Host, actor string, te
 		return result, http.StatusConflict, errors.New("host has pending jobs; wait before changing its SSH endpoint or fingerprint")
 	}
 	s.Store.data.Hosts[h.ID] = h
+	if exists && current.PublicIP != h.PublicIP {
+		s.Store.data.queueDNS(h.ID, "dns-bind", actor) // game domains follow the VM's new IP
+	}
 	if err := s.Store.save(); err != nil {
 		return result, http.StatusServiceUnavailable, errors.New("vault persistence failed; check current registration")
 	}

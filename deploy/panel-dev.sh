@@ -6,6 +6,7 @@ mkdir -p /data /opt/mcm/tmp
 export GOTMPDIR=/opt/mcm/tmp  # /tmp is a small tmpfs
 chown mcm:mcm /data
 chmod 700 /data
+if [ -d /tunnel ]; then chown mcm:mcm /tunnel && chmod 700 /tunnel; fi  # shared with cloudflared
 pid=''
 stamp() {
   find /src/cmd /src/internal /src/go.mod /src/go.sum -type f \
