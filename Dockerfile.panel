@@ -5,19 +5,26 @@ RUN apk add --no-cache ca-certificates su-exec && addgroup -S -g 10001 mcm && ad
 ENV MCM_PANEL_CONFIG=/data/panel.json MCM_AUDIT_PATH=/data/audit.jsonl MCM_FLEET_VAULT=/data/fleet.vault MCM_VAULT_KEY_FILE=/data/vault.key MCM_PANEL_LISTEN=0.0.0.0:9080 MCM_AGENT_BUNDLE=/opt/mcm/agent GOFLAGS=-buildvcs=false
 WORKDIR /src
 ENTRYPOINT ["sh", "/src/deploy/panel-dev.sh"]
-FROM golang:1.25.5-alpine AS build
+# Build stages run on the builder's own platform and cross-compile, so a multi-arch image needs
+# emulation only for the small final stage.
+FROM --platform=$BUILDPLATFORM golang:1.25.5-alpine AS build
+ARG TARGETOS TARGETARCH
+# Release version without the leading v (0.1.0); CI passes it from the git tag.
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /mcm-panel ./cmd/panel
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-X main.version=$VERSION" -o /mcm-panel ./cmd/panel
 # The agent the Panel installs on Fleet VMs over SSH, for both supported VM architectures.
-RUN mkdir /bundle && for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o /bundle/mcm-vm-agent-linux-$arch ./cmd/vm-agent; done
-FROM maven:3.9-eclipse-temurin-21 AS bridge
+RUN mkdir /bundle && for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-X main.version=$VERSION" -o /bundle/mcm-vm-agent-linux-$arch ./cmd/vm-agent; done
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS bridge
 WORKDIR /src
 COPY paper-bridge/ ./
 RUN mvn -q -B package && cp target/mcm-paper-bridge-*.jar /MineCManagerBridge.jar
 FROM alpine:3.22
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="MineCManager Panel" org.opencontainers.image.source="https://github.com/JIRAYUTRPY/MineCManager" org.opencontainers.image.version=$VERSION
 RUN apk add --no-cache ca-certificates su-exec && addgroup -S -g 10001 mcm && adduser -S -u 10001 -G mcm mcm
 COPY --from=build /mcm-panel /usr/local/bin/mcm-panel
 COPY --from=build /bundle/ /usr/local/lib/minecmanager/

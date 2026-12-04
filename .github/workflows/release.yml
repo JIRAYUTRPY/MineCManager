@@ -4,6 +4,8 @@ on:
     tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
   release:
     types: [published]
+  # Auto tag starts this for the tag it pushes (a tag pushed with GITHUB_TOKEN triggers no workflow).
+  workflow_dispatch:
   pull_request:
     paths:
       - '.github/workflows/release.yml'

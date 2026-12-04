@@ -81,6 +81,22 @@ sudo python3 /opt/minecmanager/current/setup.py pair survival 10.20.0.15 --ssh g
 
 ## 4. ออก release
 
+### อัตโนมัติ (ค่าเริ่มต้น)
+
+ทุกครั้งที่ merge PR เข้า `main` workflow **Auto tag** จะสร้าง tag รุ่นถัดไปให้ แล้วสั่ง workflow **Release** และ **Panel image** ต่อ เลือกวิธีขยับเลขรุ่นได้ด้วย label บน PR:
+
+| label บน PR | ตัวอย่าง |
+|---|---|
+| ไม่ใส่ | minor: `v0.1.0` → `v0.2.0` |
+| `release:patch` | `v0.1.0` → `v0.1.1` |
+| `release:major` | `v0.1.0` → `v1.0.0` |
+| `release:skip` | ไม่ออกรุ่น |
+
+รุ่นแรกจะเป็น `v0.1.0` (ต่อจาก tag เดิม `0.0.1`) tag ที่ GitHub Actions push เองจะไม่ไปเรียก workflow อื่น Auto tag จึงสั่ง Release และ Panel image ผ่าน `workflow_dispatch` ให้
+
+### สร้าง tag เอง
+
+
 หลัง merge ให้สร้าง tag จาก commit ที่ต้องการ release แนะนำให้ใช้รูปแบบ `vX.Y.Z` เพื่อให้ตัวอัปเดตรุ่นเดิมอ่านได้ ตัวอย่างสำหรับรุ่น `v0.4.0`
 
 ```bash
@@ -93,6 +109,31 @@ git push origin v0.4.0
 workflow **Release** build Panel และ Agent สำหรับ amd64/arm64, build Paper bridge ด้วย Java 21 และทดสอบ install/update/rollback ด้วย systemd บน Ubuntu สำหรับ tag ที่ push จาก Git ตัว workflow สร้าง draft แนบไฟล์ครบ แล้ว publish สำหรับ repo ที่เปิด immutable releases ให้ใช้วิธี push tag นี้
 
 ผู้ดูแลสามารถเลือก **Releases → Draft a new release → Publish release** ด้วย tag เช่น `0.1.0` หรือ `v0.1.0` ได้เช่นกัน เมื่อ repo อนุญาตให้เพิ่มไฟล์ลง release ที่เผยแพร่แล้ว CI จะเติมไฟล์ที่ขาด แนบ `SHA256SUMS` เป็นไฟล์สุดท้าย และตรวจ digest บน GitHub ก่อนจบงาน หากไฟล์เดิมต่างจากที่ build ให้ใช้เลขรุ่นใหม่
+
+### Docker image ของ Panel
+
+tag `vX.Y.Z` ทุกตัวจะรัน workflow **Panel image** ซึ่ง build image ของ Panel สำหรับ amd64 และ arm64 แล้ว push ไป GitHub Container Registry ตัวอย่างสำหรับ `v0.1.0`:
+
+| tag ของ image | ชี้ไปที่ |
+|---|---|
+| `ghcr.io/jirayutrpy/minecmanager-panel:0.1.0` | รุ่นนี้ ไม่เปลี่ยนอีก |
+| `ghcr.io/jirayutrpy/minecmanager-panel:0.1` | patch ล่าสุดของ 0.1 (เช่น 0.1.1 เมื่อออก) |
+| `ghcr.io/jirayutrpy/minecmanager-panel:latest` | release ล่าสุดเสมอ |
+
+ข้อควรรู้:
+- **pre-release** (เช่น `v0.2.0-rc.1`) ได้เฉพาะ tag ของตัวเอง และไม่ย้าย `latest`
+- **binary มีเลขรุ่น:** ทั้ง Panel และ agent ที่ฝังใน image มีเลขรุ่นอยู่ในตัว ทำให้หน้าเครื่อง VM แสดงเวอร์ชันของ agent ได้
+- **image ใหม่เป็น private:** ครั้งแรกที่ push แล้ว ให้ตั้ง package `minecmanager-panel` เป็น Public ที่ GitHub → Packages ถ้าต้องการให้ pull ได้โดยไม่ต้อง login
+
+ใช้ image แทนการ build เองด้วยคำสั่ง:
+
+```bash
+docker compose -f compose.yaml -f compose.image.yaml up -d
+```
+
+- ไม่ตั้งอะไร: ใช้ `latest`
+- ตั้ง `MCM_VERSION=0.1.0` ใน `.env`: ล็อกไว้ที่รุ่นนั้น
+- อัปเดต: รันคำสั่งเดิม ระบบจะ pull image ใหม่ให้เสมอ ข้อมูลใน volume `panel-data` ยังอยู่เหมือนเดิม
 
 เมื่อ CI ผ่าน หน้า Assets ควรมีไฟล์แนบ 7 ไฟล์ ได้แก่ `setup.py`, `SHA256SUMS`, `MineCManagerBridge.jar` และ binary `mcm-{panel,agent}-linux-{amd64,arm64}` ทั้งสี่ไฟล์ การ merge PR จะตรวจชุดติดตั้ง ส่วนการเผยแพร่เกิดจาก tag หรือ Release ใหม่ การแก้ workflow มีผลกับรุ่นที่สร้างจาก commit ที่รวมการแก้ไขแล้ว
 

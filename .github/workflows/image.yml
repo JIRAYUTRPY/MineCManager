@@ -1,0 +1,63 @@
+name: Panel image
+# A release tag publishes the Panel image to GitHub Container Registry:
+#   v0.1.0 → ghcr.io/<owner>/minecmanager-panel:0.1.0, :0.1 and :latest
+# A pre-release tag (v0.2.0-rc.1) gets only its own tag, never :latest.
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  pull_request:
+    paths: ['Dockerfile.panel', '.github/workflows/image.yml']
+  # Auto tag starts this for the tag it pushes (a tag pushed with GITHUB_TOKEN triggers no workflow).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency: image-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Version without the leading v; lowercase owner
+        id: version
+        env:
+          REF: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          echo "owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          case "$REF" in v[0-9]*) echo "value=${REF#v}" >> "$GITHUB_OUTPUT" ;; *) echo "value=dev" >> "$GITHUB_OUTPUT" ;; esac
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.version.outputs.owner }}/minecmanager-panel
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: latest=auto
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.panel
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.version.outputs.value }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

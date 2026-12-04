@@ -1,0 +1,68 @@
+name: Auto tag
+# Every merge to main gets the next version tag, then the Release and Panel image workflows run
+# for it. The bump comes from the merged PR's label:
+#   (none) → minor  v0.1.0 → v0.2.0
+#   release:patch → v0.1.0 → v0.1.1
+#   release:major → v0.1.0 → v1.0.0
+#   release:skip  → no tag
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency: auto-tag
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Next version
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          stable='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          if git tag --points-at "$SHA" | grep -Eq "$stable"; then echo "$SHA is already tagged"; exit 0; fi
+          labels=" $(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[].labels[].name] | join(" ")' || true) "
+          bump=minor
+          case "$labels" in
+            *" release:skip "*) echo "release:skip: no tag"; exit 0 ;;
+            *" release:major "*) bump=major ;;
+            *" release:patch "*) bump=patch ;;
+          esac
+          last=$(git tag -l | grep -E "$stable" | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+          IFS=. read -r major minor patch <<EOT
+          ${last:-0.0.0}
+          EOT
+          case "$bump" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          echo "last ${last:-none}, $bump → v$major.$minor.$patch"
+          echo "tag=v$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+      - name: Push the tag and start the release workflows
+        if: steps.next.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          set -eu
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$TAG" -m "MineCManager $TAG"
+          git push origin "refs/tags/$TAG"
+          gh workflow run release.yml --ref "$TAG"
+          gh workflow run image.yml --ref "$TAG"
+          echo "### Tagged $TAG" >> "$GITHUB_STEP_SUMMARY"
