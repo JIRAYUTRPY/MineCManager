@@ -39,6 +39,8 @@
 
 `whitelist:read` และ `whitelist:write` ใช้กับหน้า **Whitelist** และ API `/v1/nodes/<node>/whitelist` ของ server ที่ติดตั้งผ่าน Fleet โดยไม่ต้องมี `admin:fleet` เหมาะกับ API key ของบอทหรือหน้าสมัครสมาชิก ซึ่งจำกัดให้ใช้ได้เฉพาะบาง node ได้ (ดู [whitelist-th.md](whitelist-th.md)) ส่วน `rcon:execute` ใช้กับหน้า **คอนโซล RCON** และ API `/v1/nodes/<node>/rcon` ซึ่ง API key จำกัดทั้ง node และคำสั่งที่ส่งได้ (`rcon_commands`) ไม่ได้ให้กับบทบาท `viewer` หรือ `operator` โดยอัตโนมัติ
 
+`ranks:read` และ `ranks:write` ใช้กับ API `/v1/nodes/<node>/ranks` (กลุ่ม LuckPerms) ซึ่ง API key จำกัดกลุ่มที่ตั้งได้ (`rank_groups`) API key ทุกตัวจำกัด IP ที่ใช้ได้ (`allowed_ips`) สำหรับเว็บที่เรียก Panel จาก backend ดู [backend-integration-th.md](backend-integration-th.md)
+
 ## หน้าเว็บและค่าที่จำ
 
 | หน้า | ตัวอย่างค่าที่เก็บแยกตามผู้ใช้ |

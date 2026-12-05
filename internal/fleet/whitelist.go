@@ -24,7 +24,7 @@ var (
 
 // LimitedActions may also run for actors without admin:fleet that hold a narrower scope on the
 // server's node (whitelist:read/write, rcon:execute); ActionGuard decides at dispatch.
-var LimitedActions = map[string]bool{"whitelist": true, "whitelist-list": true, "rcon": true}
+var LimitedActions = map[string]bool{"whitelist": true, "whitelist-list": true, "rcon": true, "rank": true}
 
 // Player is a verified Mojang profile.
 type Player struct {
