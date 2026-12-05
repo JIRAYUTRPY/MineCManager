@@ -20,14 +20,14 @@ import (
 // Guard is called again at job dispatch, so revoked credentials cannot run queued jobs.
 type Guard func(actor string) bool
 
-// ActionGuard lets actors without admin:fleet run a limited action (WhitelistActions) on one node.
-type ActionGuard func(actor, action, node string) bool
+// ActionGuard lets actors without admin:fleet run a limited action (LimitedActions) on one node.
+type ActionGuard func(actor, action, node string, input map[string]any) bool
 type Audit func(actor, host, action, phase string, status int) error
 type Service struct {
 	Store  *Store
 	Runner Runner
 	Guard  Guard
-	// ActionGuard is checked at dispatch for WhitelistActions when Guard refuses.
+	// ActionGuard is checked at dispatch for LimitedActions when Guard refuses.
 	ActionGuard ActionGuard
 	profiles    profileCache
 	Audit       Audit
@@ -58,7 +58,7 @@ type Service struct {
 var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true, "settings": true, "whitelist": true, "whitelist-list": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true, "settings": true, "whitelist": true, "whitelist-list": true, "rcon": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -330,7 +330,7 @@ func (s *Service) allowed(j Job) bool {
 		return true
 	}
 	server, _ := j.Input["server"].(string)
-	return WhitelistActions[j.Action] && s.ActionGuard != nil && idPattern.MatchString(server) && s.ActionGuard(j.Actor, j.Action, agentNode(j.Host, server))
+	return LimitedActions[j.Action] && s.ActionGuard != nil && idPattern.MatchString(server) && s.ActionGuard(j.Actor, j.Action, agentNode(j.Host, server), j.Input)
 }
 func (s *Service) Run(ctx context.Context) {
 	s.ensureTunnels()
@@ -407,7 +407,7 @@ func (s *Service) tick(ctx context.Context) {
 	var result json.RawMessage
 	var e error
 	if !s.allowed(j) {
-		e = errors.New("job creator no longer has permission for this job (admin:fleet, or whitelist scopes on this node)")
+		e = errors.New("job creator no longer has permission for this job (admin:fleet, or whitelist/rcon scopes on this node)")
 	} else {
 		e = s.Audit(j.Actor, j.Host, "job:"+j.ID+":"+j.Action, "intent", 0)
 	}

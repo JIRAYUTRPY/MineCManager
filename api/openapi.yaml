@@ -1090,6 +1090,63 @@ paths:
         in: path
         required: true
         schema: *id001
+  /v1/nodes/{nodeId}/rcon:
+    post:
+      summary: Run one console command on a Fleet server over RCON
+      operationId: post__v1_nodes_nodeId_rcon
+      x-required-scope: rcon:execute
+      description: |
+        The VM agent sends the command over RCON on 127.0.0.1 (the RCON port is firewalled from
+        outside) and returns the server's reply, colour codes removed. A leading slash is
+        dropped. Keys may be limited to some commands (rcon_commands, matched on the first word,
+        checked on request and again at dispatch) and to some nodes. Only the command name is
+        audited. The server must be running; a server whose RCON was just enabled needs one
+        restart first (422).
+      parameters:
+      - name: nodeId
+        in: path
+        required: true
+        description: Fleet node <vm>-<server>
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command]
+              properties:
+                command:
+                  type: string
+                  maxLength: 1000
+                  description: One line, e.g. "say hello" or "whitelist add Notch"
+            example: {"command": "list"}
+      responses:
+        '200':
+          description: The server's reply
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  command: {type: string}
+                  output: {type: string}
+        '202':
+          description: Still running on the VM after 60 s
+        '400':
+          description: Empty, multi-line or too long command
+        '403':
+          description: Missing rcon:execute, node-restricted key, or a command outside the key's rcon_commands
+        '404':
+          description: Not a Fleet server
+        '409':
+          description: The VM agent is not connected
+        '422':
+          description: Server not running, or RCON not ready (restart once)
+        '502':
+          description: The VM job failed
   /v1/nodes/{nodeId}/whitelist:
     parameters:
     - name: nodeId
@@ -1987,13 +2044,22 @@ components:
           description: Optional custom secret; omitted means cryptographically generated.
         scopes:
           type: array
+          description: 'Scopes: admin:fleet, admin:keys, admin:nodes, audit:read, nodes:read, nodes:control, plugins:read, plugins:write, configs:read, configs:write, backups:read, backups:write, backups:restore, players:read, inventory:read, inventory:write, resources:read, whitelist:read, whitelist:write, rcon:execute'
           items: *id001
         nodes:
           type: array
+          description: Node IDs the key may use; empty means every node. Not allowed with admin:* scopes.
           items: *id001
         expires_at:
           type: string
           format: date-time
+        rcon_commands:
+          type: array
+          maxItems: 64
+          description: With rcon:execute, the console commands (first word, lowercase, e.g. say, list, whitelist) the key may run; empty allows every command.
+          items:
+            type: string
+            pattern: '^[a-z0-9_:.-]{1,32}$'
       required:
       - id
       - scopes
@@ -2013,6 +2079,11 @@ components:
           nullable: true
         revoked:
           type: boolean
+        rcon_commands:
+          type: array
+          nullable: true
+          items:
+            type: string
     AuditEvent:
       type: object
       properties:

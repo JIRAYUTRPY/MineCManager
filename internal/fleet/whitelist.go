@@ -22,8 +22,9 @@ var (
 	playerUUID       = regexp.MustCompile(`^(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$`)
 )
 
-// WhitelistActions may also run for actors holding only whitelist scopes (ActionGuard).
-var WhitelistActions = map[string]bool{"whitelist": true, "whitelist-list": true}
+// LimitedActions may also run for actors without admin:fleet that hold a narrower scope on the
+// server's node (whitelist:read/write, rcon:execute); ActionGuard decides at dispatch.
+var LimitedActions = map[string]bool{"whitelist": true, "whitelist-list": true, "rcon": true}
 
 // Player is a verified Mojang profile.
 type Player struct {

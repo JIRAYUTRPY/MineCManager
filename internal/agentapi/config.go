@@ -21,7 +21,7 @@ func configPath(p string) bool {
 	if !filepath.IsLocal(p) || filepath.ToSlash(filepath.Clean(p)) != p || strings.Contains(p, "\\") {
 		return false
 	}
-	if p == "server.properties" || p == "bukkit.yml" || p == "spigot.yml" {
+	if p == "server.properties" || p == "eula.txt" || p == "bukkit.yml" || p == "spigot.yml" {
 		return true
 	}
 	if !strings.HasPrefix(p, "plugins/") && !strings.HasPrefix(p, "config/") {
@@ -36,6 +36,9 @@ func configPath(p string) bool {
 func validateConfig(path string, b []byte) error {
 	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 		return errors.New("UTF-8 text required")
+	}
+	if path == "eula.txt" && !eulaLine.Match(b) {
+		return errors.New("eula.txt needs a line eula=true or eula=false")
 	}
 	switch filepath.Ext(path) {
 	case ".json":
@@ -149,6 +152,8 @@ func replaceFile(root *os.Root, path string, b []byte) error {
 // The RCON password in server.properties belongs to the Panel's whitelist and settings jobs: the
 // config editor shows a mask, and saving the mask keeps the current password.
 const secretMask = "********"
+
+var eulaLine = regexp.MustCompile(`(?m)^[ \t]*eula[ \t]*=[ \t]*(true|false)[ \t]*\r?$`)
 
 var rconPassword = regexp.MustCompile(`(?m)^([ \t]*rcon\.password[ \t]*=)(.*?)(\r?)$`)
 

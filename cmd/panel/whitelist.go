@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -55,6 +57,80 @@ func (s *server) nodeWhitelist(w http.ResponseWriter, r *http.Request, node node
 		return
 	}
 	event.Phase = "result"
+	s.answerJob(w, r, event, actor, host, action, input)
+}
+
+// rconCommandName is one allowed console command for a key (its first word).
+var rconCommandName = regexp.MustCompile(`^[a-z0-9_:.-]{1,32}$`)
+
+// rconCommand normalizes a console command: one line, no leading slash, at most 1000 bytes.
+func rconCommand(raw string) (cmd, name string, err error) {
+	cmd = strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if cmd == "" || len(cmd) > 1000 || strings.ContainsFunc(cmd, func(r rune) bool { return r < 32 || r == 127 }) {
+		return "", "", errors.New("command: one line of 1-1000 characters")
+	}
+	name, _, _ = strings.Cut(cmd, " ")
+	return cmd, strings.ToLower(name), nil
+}
+
+// nodeRCON serves POST /v1/nodes/<node>/rcon {command}: one console command over RCON on the
+// server's VM (loopback only), answered with the server's reply. Keys may be limited to some
+// commands (rcon_commands); the limit is checked here and again at dispatch.
+func (s *server) nodeRCON(w http.ResponseWriter, r *http.Request, node nodeConfig, actor string, event auditEvent) {
+	if s.fleet == nil || !node.Fleet {
+		http.Error(w, "RCON is available for Fleet servers (installed from the Panel) only", 404)
+		return
+	}
+	host, server, ok := s.fleet.NodeTarget(node.ID)
+	if !ok {
+		http.Error(w, "the VM agent has not reported this server yet", 503)
+		return
+	}
+	var q struct {
+		Command string `json:"command"`
+	}
+	if decodeJSON(w, r, &q) != nil {
+		http.Error(w, `body {"command": "list"} required`, 400)
+		return
+	}
+	cmd, name, err := rconCommand(q.Command)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	// Only the command name is audited: arguments may carry private text (e.g. tell, say).
+	event.Action = "POST /v1/nodes/" + node.ID + "/rcon command=" + name
+	if !s.rconAllowed(actor, name) {
+		event.Status = 403
+		_ = s.record(event)
+		http.Error(w, "this key may not run "+name+" (rcon_commands)", 403)
+		return
+	}
+	if e := s.record(event); e != nil {
+		http.Error(w, "audit unavailable; request not dispatched", 503)
+		return
+	}
+	event.Phase = "result"
+	s.answerJob(w, r, event, actor, host, "rcon", map[string]any{"server": server, "command": cmd})
+}
+
+// rconAllowed applies a key's rcon_commands limit; accounts (roles) have no per-command limit.
+func (s *server) rconAllowed(actor, name string) bool {
+	if strings.HasPrefix(actor, "user:") {
+		return true
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	for _, k := range s.cfg.Keys {
+		if k.ID == actor {
+			return len(k.RCONCommands) == 0 || slices.Contains(k.RCONCommands, name)
+		}
+	}
+	return false
+}
+
+// answerJob queues a limited Fleet job, waits up to 60 s and answers with its result.
+func (s *server) answerJob(w http.ResponseWriter, r *http.Request, event auditEvent, actor, host, action string, input map[string]any) {
 	job, code, err := s.fleet.Submit(actor, host, action, input)
 	if err != nil {
 		event.Status = code
@@ -69,11 +145,14 @@ func (s *server) nodeWhitelist(w http.ResponseWriter, r *http.Request, node node
 	case !finished:
 		event.Status = 202
 		_ = s.record(event)
-		writeJSON(w, 202, map[string]any{"job": done.ID, "status": done.Status, "note": "still running; poll GET /v1/fleet/jobs/<job> (admin:fleet) or read the whitelist again"})
+		writeJSON(w, 202, map[string]any{"job": done.ID, "status": done.Status, "note": "still running on the VM; try again shortly"})
 	case done.Status != "succeeded":
+		// Errors about the request itself (unknown account, RCON off, server stopped) are 422.
 		event.Status = 502
-		if strings.Contains(done.Error, "no Minecraft Java account") || strings.Contains(done.Error, "is not a Minecraft name") || strings.Contains(done.Error, "not on the whitelist") {
-			event.Status = 422
+		for _, user := range []string{"no Minecraft Java account", "is not a Minecraft name", "not on the whitelist", "RCON", "not running"} {
+			if strings.Contains(done.Error, user) {
+				event.Status = 422
+			}
 		}
 		_ = s.record(event)
 		http.Error(w, done.Error, event.Status)
@@ -89,11 +168,16 @@ func (s *server) nodeWhitelist(w http.ResponseWriter, r *http.Request, node node
 	}
 }
 
-// fleetActionGuard re-checks, at dispatch, an actor without admin:fleet for a whitelist job.
-func (s *server) fleetActionGuard(actor, action, node string) bool {
-	need := []string{"whitelist:write"}
-	if action == "whitelist-list" {
-		need = append(need, "whitelist:read")
+// fleetActionGuard re-checks, at dispatch, an actor without admin:fleet for a limited job:
+// whitelist jobs need whitelist scopes, rcon jobs rcon:execute and the key's command limit.
+func (s *server) fleetActionGuard(actor, action, node string, input map[string]any) bool {
+	need := map[string][]string{"whitelist": {"whitelist:write"}, "whitelist-list": {"whitelist:read", "whitelist:write"}, "rcon": {"rcon:execute"}}[action]
+	if action == "rcon" {
+		cmd, _ := input["command"].(string)
+		_, name, err := rconCommand(cmd)
+		if err != nil || !s.rconAllowed(actor, name) {
+			return false
+		}
 	}
 	if name, ok := strings.CutPrefix(actor, "user:"); ok {
 		if s.accounts == nil {
@@ -117,10 +201,8 @@ func (s *server) fleetActionGuard(actor, action, node string) bool {
 			continue
 		}
 		for _, sc := range k.Scopes {
-			for _, n := range need {
-				if sc == n {
-					return s.allowedNode(actor, node)
-				}
+			if slices.Contains(need, sc) {
+				return s.allowedNode(actor, node)
 			}
 		}
 	}

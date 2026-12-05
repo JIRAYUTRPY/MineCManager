@@ -158,6 +158,15 @@ class RemoteTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'not on the whitelist'):remote.whitelist({'server':'survival','op':'remove','players':['nobody']})
    self.assertEqual(remote.whitelist({'server':'survival'})['players'],[b])
   self.assertEqual(got,['whitelist reload','whitelist reload','kick Notch Removed from the whitelist'])
+ def test_rcon_action_runs_one_command(self):
+  password='q'*43;port,got=self.fake_rcon(password)
+  self.game_fixture('server-port=25565\nenable-rcon=true\nrcon.port='+str(port)+'\nrcon.password='+password+'\n')
+  with patch.object(remote,'active',return_value=True):
+   self.assertEqual(remote.rcon_action({'server':'survival','command':'/list'}),{'command':'list','output':'ok'})
+   for bad in ('','say a\nop me','x'*1001):
+    with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'one line'):remote.rcon_action({'server':'survival','command':bad})
+  with patch.object(remote,'active',return_value=False),self.assertRaisesRegex(ValueError,'not running'):remote.rcon_action({'server':'survival','command':'list'})
+  self.assertEqual(got,['list'])
  def test_whitelist_on_a_server_without_rcon_sets_it_up(self):
   root,units=self.game_fixture('server-port=25565\n')
   with patch.object(remote,'active',return_value=True):

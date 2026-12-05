@@ -32,6 +32,7 @@ var pages = []panelPage{
 	{"plugins", "/nodes/plugins", "ปลั๊กอิน", "Minecraft", "plugins:read plugins:write", "node"},
 	{"config", "/nodes/config", "ไฟล์ Config", "Minecraft", "configs:read configs:write", "node"},
 	{"snapshots", "/nodes/backups", "สำเนาเซิร์ฟเวอร์", "Minecraft", "backups:read backups:write backups:restore", "node"},
+	{"console", "/nodes/console", "คอนโซล RCON", "Minecraft", "rcon:execute", "node"},
 	{"whitelist", "/nodes/whitelist", "Whitelist", "Minecraft", "whitelist:read whitelist:write", "node"},
 	{"players", "/nodes/players", "ผู้เล่นและ Inventory", "Minecraft", "players:read inventory:read inventory:write resources:read", "node playerUUID"},
 	{"users", "/admin/users", "ผู้ใช้", "ผู้ดูแล", "users:manage", "roleFilter"},
@@ -134,6 +135,20 @@ type screen struct {
 	Next        string
 	Preferences map[string]string
 	Settings    map[string]string // the account page preferences, which apply to every page
+	Scopes      []scopeInfo       // the API key form's scope choices
+}
+
+type scopeInfo struct{ Name, Label, Group string }
+
+// scopeLabels describe each scope on the API key form, in display order.
+var scopeLabels = []scopeInfo{
+	{"nodes:read", "ดูสถานะ node", "Minecraft"}, {"nodes:control", "เริ่ม/หยุด/รีสตาร์ต", "Minecraft"},
+	{"plugins:read", "ดูปลั๊กอิน", "Minecraft"}, {"plugins:write", "ติดตั้ง/ลบปลั๊กอิน", "Minecraft"},
+	{"configs:read", "อ่าน config", "Minecraft"}, {"configs:write", "แก้ config", "Minecraft"},
+	{"backups:read", "ดูสำเนา", "Minecraft"}, {"backups:write", "สร้างสำเนา", "Minecraft"}, {"backups:restore", "กู้คืนสำเนา", "Minecraft"},
+	{"players:read", "ผู้เล่นออนไลน์", "Minecraft"}, {"inventory:read", "อ่าน inventory", "Minecraft"}, {"inventory:write", "แก้ inventory", "Minecraft"}, {"resources:read", "สถิติทรัพยากร", "Minecraft"},
+	{"whitelist:read", "อ่าน whitelist", "Whitelist และ RCON"}, {"whitelist:write", "เพิ่ม/ลบ whitelist", "Whitelist และ RCON"}, {"rcon:execute", "ส่งคำสั่ง RCON (จำกัดคำสั่งได้)", "Whitelist และ RCON"},
+	{"admin:fleet", "Fleet ทั้งหมด (เทียบเท่า root บนทุก VM)", "ผู้ดูแล"}, {"admin:keys", "จัดการ API keys", "ผู้ดูแล"}, {"admin:nodes", "ทะเบียน Agent", "ผู้ดูแล"}, {"audit:read", "อ่าน audit", "ผู้ดูแล"},
 }
 
 func (s *server) ui(w http.ResponseWriter, r *http.Request) {
@@ -219,6 +234,9 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		view.Page = *page
+		if page.ID == "keys" {
+			view.Scopes = scopeLabels
+		}
 		if view.Settings, err = s.accounts.Preferences(r.Context(), u.Name, "account"); err == nil {
 			view.Preferences, err = s.accounts.Preferences(r.Context(), u.Name, page.ID)
 		}

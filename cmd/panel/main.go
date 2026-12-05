@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,9 @@ type keyConfig struct {
 	Nodes     []string   `json:"nodes,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Revoked   bool       `json:"revoked,omitempty"`
+	// RCONCommands limits rcon:execute to these commands (first word, e.g. "say", "whitelist");
+	// empty allows every console command.
+	RCONCommands []string `json:"rcon_commands,omitempty"`
 }
 type nodeConfig struct {
 	ID       string `json:"id"`
@@ -71,7 +75,7 @@ type auditEvent struct {
 var version = "dev"
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true}
+var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true}
 
 func validate(c config) error {
 	if len(c.Keys) == 0 {
@@ -104,6 +108,17 @@ func validate(c config) error {
 		for _, id := range k.Nodes {
 			if !validID.MatchString(id) {
 				return errors.New("invalid key node restriction")
+			}
+		}
+		if len(k.RCONCommands) > 0 && !slices.Contains(k.Scopes, "rcon:execute") {
+			return fmt.Errorf("key %s: RCON commands need the rcon:execute scope", k.ID)
+		}
+		if len(k.RCONCommands) > 64 {
+			return fmt.Errorf("key %s: at most 64 RCON commands", k.ID)
+		}
+		for _, c := range k.RCONCommands {
+			if !rconCommandName.MatchString(c) {
+				return fmt.Errorf("key %s: invalid RCON command %q (one lowercase word, e.g. say)", k.ID, c)
 			}
 		}
 	}
@@ -261,13 +276,16 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", event.RequestID)
 	if r.Method == "GET" && r.URL.Path == "/v1/nodes" {
 		id, ok := view.authorize(r, "nodes:read")
-		// Whitelist-only credentials see the Fleet servers whose whitelist they manage.
+		// Key administrators see every node (to restrict new keys); whitelist and RCON
+		// credentials see the Fleet servers they may manage.
 		fleetOnly := false
 		if !ok {
-			if wid, wok := view.authorize(r, "whitelist:read"); wok {
-				id, ok, fleetOnly = wid, true, true
-			} else if wid, wok := view.authorize(r, "whitelist:write"); wok {
-				id, ok, fleetOnly = wid, true, true
+			id, ok = view.authorize(r, "admin:keys")
+		}
+		for _, scope := range []string{"whitelist:read", "whitelist:write", "rcon:execute"} {
+			if !ok {
+				id, ok = view.authorize(r, scope)
+				fleetOnly = ok
 			}
 		}
 		event.KeyID = id
@@ -334,6 +352,8 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "backups:write"
 	case len(parts) == 6 && parts[3] == "backups" && parts[5] == "restore" && r.Method == "POST":
 		scope = "backups:restore"
+	case endpoint == "rcon" && r.Method == "POST":
+		scope = "rcon:execute"
 	case endpoint == "whitelist" && r.Method == "GET":
 		scope = "whitelist:read"
 	case endpoint == "whitelist" && r.Method == "POST" || len(parts) == 5 && parts[3] == "whitelist" && r.Method == "DELETE":
@@ -370,6 +390,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if endpoint == "catalog" {
 		s.catalog(w, r, *node, event)
+		return
+	}
+	if endpoint == "rcon" {
+		s.nodeRCON(w, r, *node, id, event)
 		return
 	}
 	if parts[3] == "whitelist" {
