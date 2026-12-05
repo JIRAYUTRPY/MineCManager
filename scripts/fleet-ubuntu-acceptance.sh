@@ -72,7 +72,8 @@ cat > "$workdir/unit" <<UNIT
 Description=MineCManager acceptance fixture
 [Service]
 User=mcm-game
-ExecStart=/usr/bin/sleep infinity
+# Log Minecraft's Done line like a real server: stop/restart are refused until a run reports Done.
+ExecStart=/bin/sh -c 'echo "[Server thread/INFO]: Done (0.1s)! For help, type help"; exec /usr/bin/sleep infinity'
 UNIT
 sudo install -m 0644 "$workdir/unit" "/run/systemd/system/$unit"
 sudo systemctl daemon-reload
