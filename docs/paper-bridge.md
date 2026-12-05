@@ -24,3 +24,15 @@ Resource responses explicitly identify their scope. They exclude offline invento
 CI compiles the plugin and tests request validation. Go tests verify proxy routing/credentials and scope separation. Real Paper startup, online player movement/concurrent inventory changes and world performance require a disposable game server acceptance run before production.
 
 API references used: [Paper project setup](https://docs.papermc.io/paper/dev/project-setup/), [scheduler](https://docs.papermc.io/paper/dev/scheduler/), [PlayerInventory](https://jd.papermc.io/paper/1.21.11/org/bukkit/inventory/PlayerInventory.html).
+
+## Ranks (LuckPerms)
+
+With LuckPerms installed (`softdepend`), the bridge also serves rank routes through the LuckPerms API. The LuckPerms classes are loaded by name only when LuckPerms is enabled, so the bridge runs without it (the routes then answer 409).
+
+| Bridge route (agent `/v1/paper/…`) | Panel route | Effect |
+|---|---|---|
+| `GET groups` | `GET /v1/nodes/{id}/ranks` | Every group: name, display_name, weight |
+| `GET players/{uuid}/groups` | `GET /v1/nodes/{id}/ranks/{player}` | Parent groups (global context, no expiry) and primary group; offline players work |
+| `POST players/{uuid}/groups` `{group, action: set\|add\|remove, name?}` | `POST /v1/nodes/{id}/ranks` | Changes the groups, then reads them back; an unknown group is 422 |
+
+Verified on Paper 26.3 build 273 with LuckPerms 5.5.71: list, read of a never-joined player, set/add/remove read back (confirmed by `lp user … parent info`), unknown group 422, invalid body 400.

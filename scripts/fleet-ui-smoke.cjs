@@ -216,14 +216,24 @@ const { chromium } = require('playwright');
     if (botAdd.status() !== 200) throw Error('Bot whitelist add returned ' + botAdd.status());
     const botFleet = await page.request.get(base + '/v1/fleet/status', { headers: bot });
     if (botFleet.status() !== 403) throw Error('Bot key reached the Fleet API');
-    // Ranks: the Panel builds the LuckPerms command; the key may grant only its groups.
+    // Ranks go through the bridge (LuckPerms API) and are read back; the key may grant only its groups.
     const ranked = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'vip', action: 'set' }, headers: { ...bot, 'X-MCM-On-Behalf-Of': 'web:user/42' } });
     const rankedBody = await ranked.json();
     if (ranked.status() !== 200 || rankedBody.uuid !== '069a79f4-44e9-4726-a5be-fca90e38aaf5') throw Error('Rank API: ' + ranked.status() + ' ' + JSON.stringify(rankedBody));
     const admin = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'admin', action: 'set' }, headers: bot });
     if (admin.status() !== 403) throw Error('Rank outside rank_groups returned ' + admin.status());
     const groups = await page.request.get(base + '/v1/nodes/game-survival/ranks/Notch', { headers: bot });
-    if (groups.status() !== 200 || !(await groups.json()).groups.includes('vip')) throw Error('Rank info: ' + groups.status());
+    const read = await groups.json();
+    if (groups.status() !== 200 || read.groups.join() !== 'vip' || read.primary_group !== 'vip' || read.name !== 'Notch') throw Error('Rank info: ' + groups.status() + ' ' + JSON.stringify(read));
+    const all = await page.request.get(base + '/v1/nodes/game-survival/ranks', { headers: bot });
+    if (all.status() !== 200 || (await all.json()).groups.map((g) => g.name).join() !== 'mvp,vip,default') throw Error('Rank groups: ' + all.status());
+    const unknown = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'default', action: 'remove' }, headers: bot });
+    if (unknown.status() !== 200 || (await unknown.json()).groups.join() !== 'vip') throw Error('Rank remove of an absent group: ' + unknown.status());
+    // A key limited to some groups replaces only those on set: a staff group the admin added stays.
+    const staff = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'mvp', action: 'add' }, headers: { 'X-MCM-Request': '1' } });
+    if (staff.status() !== 200 || (await staff.json()).groups.join() !== 'vip,mvp') throw Error('Admin rank add: ' + staff.status());
+    const scoped = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'default', action: 'set' }, headers: bot });
+    if (scoped.status() !== 200 || (await scoped.json()).groups.join() !== 'mvp,default') throw Error('Scoped set stripped another group: ' + JSON.stringify(await scoped.json()));
     // A key bound to another address is refused from here.
     const elsewhere = await page.request.post(base + '/v1/keys', { data: { id: 'elsewhere', scopes: ['nodes:read'], allowed_ips: ['10.9.9.9'] }, headers: { 'X-MCM-Request': '1' } });
     const far = { Authorization: 'Bearer ' + (await elsewhere.json()).token };

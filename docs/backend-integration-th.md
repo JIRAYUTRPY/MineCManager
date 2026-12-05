@@ -55,9 +55,10 @@ Panel ไม่รู้จักผู้ใช้ของเว็บ backend
 ```bash
 H='-H "Authorization: Bearer $KEY" -H "X-MCM-On-Behalf-Of: web:user/42" -H "Content-Type: application/json"'
 
-# Rank (LuckPerms): Panel สร้างคำสั่ง lp เอง และ key ตั้งได้เฉพาะกลุ่มใน rank_groups
+# Rank (LuckPerms API ผ่าน Paper bridge): key ตั้งได้เฉพาะกลุ่มใน rank_groups และคำตอบคือกลุ่มที่อ่านกลับหลังเปลี่ยน
+GET  /v1/nodes/game-survival/ranks        → {"groups": [{"name": "vip", "display_name": "VIP", "weight": 10}, ...]}
 POST /v1/nodes/game-survival/ranks        {"player": "Notch", "group": "vip", "action": "set"}   # set | add | remove
-GET  /v1/nodes/game-survival/ranks/Notch  → {"groups": ["vip"], ...}
+GET  /v1/nodes/game-survival/ranks/Notch  → {"primary_group": "vip", "groups": ["vip"], ...}
 
 # Inventory (ผู้เล่นต้องออนไลน์ และต้องมี Paper bridge): อ่านก่อน แล้วเขียนด้วย If-Match
 GET  /v1/nodes/game-survival/paper/players/<uuid>/inventory                → slots + sha256
@@ -79,12 +80,12 @@ POST /v1/nodes/game-survival/whitelist     {"players": ["Notch"]}
 | 404 | ผู้เล่นออฟไลน์ (inventory) | แจ้งว่าต้องออนไลน์อยู่ในเกม |
 | 409 | VM agent ไม่ได้ต่ออยู่ | แจ้งว่า server ไม่พร้อม |
 | 412 | slot เปลี่ยนระหว่างอ่านกับเขียน | อ่านใหม่แล้วเขียนอีกครั้ง |
-| 422 | บัญชี Minecraft ไม่มีจริง, server หยุดอยู่, RCON ยังไม่พร้อม หรือไม่มี LuckPerms | แจ้งผู้ใช้หรือแอดมิน |
+| 422 | บัญชี Minecraft ไม่มีจริง, กลุ่มไม่มีใน LuckPerms, ไม่มี LuckPerms, server หยุดอยู่ หรือ RCON ยังไม่พร้อม | แจ้งผู้ใช้หรือแอดมิน |
 | 429 | คิวงานของ Panel เต็ม (สูงสุด 100 งาน) | รอแล้วลองใหม่ และทำคิวหรือ rate limit ฝั่ง backend |
 | 503 | Panel ต่อ VM, agent หรือ Paper bridge ไม่ได้ (header `X-MCM-Upstream-Status` บอกโค้ดเดิม 502/504) | แสดงข้อความจาก body และอย่าลองซ้ำการเขียนอัตโนมัติ |
 
 ## Rank ต้องมีอะไรบน server
 
 - **LuckPerms:** ติดตั้งบน server (ผ่านหน้าปลั๊กอินได้) และสร้างกลุ่มให้ตรงกับที่อนุญาตใน key
-- **Server รันอยู่:** Panel สั่ง LuckPerms ผ่าน RCON
-- **ผู้เล่นใหม่:** ถ้า LuckPerms แจ้งว่าไม่พบผู้ใช้ ให้ผู้เล่นเข้าเกม 1 ครั้งก่อน
+- **Paper bridge:** ติดตั้งมากับ VM agent สำหรับ Paper 1.21.x และ 26.x ("ติดตั้ง Agent ใหม่ / อัปเดต" แล้ว restart server 1 ครั้ง)
+- **Server รันอยู่:** bridge เปลี่ยนกลุ่มด้วย LuckPerms API ใช้ได้กับผู้เล่นที่ออฟไลน์หรือยังไม่เคยเข้าเกมด้วย

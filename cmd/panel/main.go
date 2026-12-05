@@ -432,7 +432,7 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "rcon:execute"
 	case endpoint == "ranks" && r.Method == "POST":
 		scope = "ranks:write"
-	case len(parts) == 5 && parts[3] == "ranks" && r.Method == "GET":
+	case (endpoint == "ranks" || len(parts) == 5 && parts[3] == "ranks") && r.Method == "GET":
 		scope = "ranks:read"
 	case endpoint == "whitelist" && r.Method == "GET":
 		scope = "whitelist:read"

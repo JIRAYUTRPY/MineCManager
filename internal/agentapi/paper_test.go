@@ -25,7 +25,7 @@ func TestPaperProxyLimitsAndCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, body string
 		want               int
-	}{{"PUT", "players/" + uuid + "/inventory/0", `{"material":"STONE","amount":1}`, 200}, {"PUT", "players/" + uuid + "/inventory/41", "{}", 404}, {"GET", "../status", "", 404}, {"PUT", "players/" + uuid + "/inventory/0", strings.Repeat("x", 16385), 413}} {
+	}{{"PUT", "players/" + uuid + "/inventory/0", `{"material":"STONE","amount":1}`, 200}, {"PUT", "players/" + uuid + "/inventory/41", "{}", 404}, {"GET", "../status", "", 404}, {"PUT", "players/" + uuid + "/inventory/0", strings.Repeat("x", 16385), 413}, {"GET", "groups", "", 200}, {"GET", "players/" + uuid + "/groups", "", 200}, {"POST", "players/" + uuid + "/groups", `{"group":"vip","action":"set"}`, 200}, {"POST", "groups", "{}", 404}, {"DELETE", "players/" + uuid + "/groups", "", 404}, {"POST", "players/not-a-uuid/groups", "{}", 404}} {
 		r := httptest.NewRequest(tc.method, "/v1/paper/"+tc.path, strings.NewReader(tc.body))
 		r.Header.Set("Authorization", "Bearer external-key")
 		r.Header.Set("If-Match", `"hash"`)
@@ -35,7 +35,7 @@ func TestPaperProxyLimitsAndCredentials(t *testing.T) {
 			t.Fatal(tc.path, w.Code, w.Body.String())
 		}
 	}
-	if calls != 1 {
-		t.Fatal("unexpected dispatch")
+	if calls != 4 {
+		t.Fatal("unexpected dispatch", calls)
 	}
 }

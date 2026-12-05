@@ -73,6 +73,18 @@ public final class BridgePlugin extends JavaPlugin {
                 send(exchange, 200, onMain(() -> Bukkit.getOnlinePlayers().stream().map(p -> Map.of("uuid", p.getUniqueId().toString(), "name", p.getName())).toList()));
             } else if (method.equals("GET") && path.equals("/v1/resources")) {
                 send(exchange, 200, onMain(this::resources));
+            } else if (method.equals("GET") && path.equals("/v1/groups")) {
+                send(exchange, 200, Map.of("groups", ranks().groups()));
+            } else if (path.matches("/v1/players/[^/]+/groups")) {
+                UUID uuid = UUID.fromString(path.split("/")[3]);
+                if (method.equals("GET")) send(exchange, 200, ranks().player(uuid));
+                else if (method.equals("POST")) {
+                    byte[] body = exchange.getRequestBody().readNBytes(4097);
+                    if (body.length > 4096) throw new Failure(413, "request exceeds 4 KiB");
+                    JsonObject input = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+                    String[] change = RequestRules.rank(input);
+                    send(exchange, 200, ranks().change(uuid, change[2], change[0], change[1], RequestRules.within(input)));
+                } else throw new Failure(405, "method not allowed");
             } else {
                 String[] parts = path.split("/");
                 if (parts.length < 5 || !parts[1].equals("v1") || !parts[2].equals("players") || !parts[4].equals("inventory")) throw new Failure(404, "route not found");
@@ -91,6 +103,8 @@ public final class BridgePlugin extends JavaPlugin {
                 } else throw new Failure(405, "method not allowed");
             }
         } catch (Failure e) { send(exchange, e.status, Map.of("error", e.getMessage())); }
+        catch (RankService.Refused e) { send(exchange, e.status, Map.of("error", e.getMessage())); }
+        catch (java.util.concurrent.TimeoutException e) { send(exchange, 503, Map.of("error", "LuckPerms did not answer in time; inspect the rank before retrying")); }
         catch (IllegalArgumentException | IllegalStateException | com.google.gson.JsonParseException e) { send(exchange, 400, Map.of("error", "invalid request")); }
         catch (Exception e) { getLogger().warning("Bridge request failed: " + e.getClass().getSimpleName()); send(exchange, 503, Map.of("error", "bridge unavailable; inspect state before retry")); }
         finally { exchange.close(); }
@@ -104,6 +118,14 @@ public final class BridgePlugin extends JavaPlugin {
         try { return result.get(3, TimeUnit.SECONDS); }
         catch (TimeoutException e) { result.cancel(false); task.cancel(); throw new Failure(503, "server tick timeout; inspect state before retry"); }
         catch (ExecutionException e) { if (e.getCause() instanceof Failure f) throw f; if(e.getCause() instanceof IllegalArgumentException a) throw a; throw e; }
+    }
+    private volatile RankService ranks;
+    /** LuckPerms ranks, loaded by name only when LuckPerms is enabled so the bridge never links its API otherwise. */
+    private RankService ranks() throws Exception {
+        if (!getServer().getPluginManager().isPluginEnabled("LuckPerms")) throw new Failure(409, "LuckPerms is not installed or not enabled on this server");
+        RankService r = ranks;
+        if (r == null) ranks = r = (RankService) Class.forName("com.siamdevcrew.mcm.LuckPermsRanks").getDeclaredConstructor().newInstance();
+        return r;
     }
     private Player player(UUID id) { Player p=Bukkit.getPlayer(id); if(p==null)throw new Failure(404,"player must be online");return p; }
     private String hash(ItemStack item) {

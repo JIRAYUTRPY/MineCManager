@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,6 +108,7 @@ type browserRunner struct {
 	props     map[string]any   // server.properties as the settings form sees it
 	eula      bool
 	whitelist []any
+	ranks     map[string][]string // the fake bridge's LuckPerms parent groups by UUID
 	ctx       context.Context
 }
 
@@ -169,9 +171,58 @@ func (b *browserRunner) fakeAgent(q map[string]any) {
 		case agentproto.TailStart:
 			c.WriteMessage(agentproto.Message{Type: agentproto.TailLine, ID: m.ID, Text: "[Server thread/INFO]: Done (1.0s)! For help, type \"help\""})
 		case agentproto.HTTPReq:
-			c.WriteMessage(agentproto.Message{Type: agentproto.HTTPRes, ID: m.ID, HTTP: &agentproto.HTTPExchange{Status: 200, Header: map[string]string{"Content-Type": "application/json"}, Body: []byte(`[{"name":"Fake.jar","size":1,"sha256":"` + strings.Repeat("a", 64) + `"}]`)}})
+			status, body := 200, []byte(`[{"name":"Fake.jar","size":1,"sha256":"`+strings.Repeat("a", 64)+`"}]`)
+			if strings.HasPrefix(m.HTTP.Path, "/v1/paper/") && strings.HasSuffix(m.HTTP.Path, "groups") {
+				status, body = b.bridgeGroups(m.HTTP)
+			}
+			c.WriteMessage(agentproto.Message{Type: agentproto.HTTPRes, ID: m.ID, HTTP: &agentproto.HTTPExchange{Status: status, Header: map[string]string{"Content-Type": "application/json"}, Body: body}})
 		}
 	}
+}
+
+// bridgeGroups plays the Paper bridge's LuckPerms API: groups default, vip and mvp.
+func (b *browserRunner) bridgeGroups(h *agentproto.HTTPExchange) (int, []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h.Path == "/v1/paper/groups" {
+		return 200, []byte(`{"groups":[{"name":"mvp","display_name":"MVP","weight":20},{"name":"vip","display_name":"VIP","weight":10},{"name":"default","display_name":"default","weight":0}]}`)
+	}
+	uuid := strings.TrimSuffix(strings.TrimPrefix(h.Path, "/v1/paper/players/"), "/groups")
+	if b.ranks == nil {
+		b.ranks = map[string][]string{}
+	}
+	groups := b.ranks[uuid]
+	if groups == nil {
+		groups = []string{"default"}
+	}
+	out := map[string]any{}
+	if h.Method == "POST" {
+		var q struct {
+			Group, Action, Name string
+			Within              []string
+		}
+		json.Unmarshal(h.Body, &q)
+		if q.Group != "default" && q.Group != "vip" && q.Group != "mvp" {
+			return 422, []byte(`{"error":"group ` + q.Group + ` does not exist in LuckPerms"}`)
+		}
+		switch q.Action {
+		case "set":
+			if len(q.Within) > 0 {
+				groups = append(slices.DeleteFunc(slices.Clone(groups), func(g string) bool { return g == "default" || slices.Contains(q.Within, g) }), q.Group)
+			} else {
+				groups = []string{q.Group}
+			}
+		case "add":
+			groups = append(slices.DeleteFunc(slices.Clone(groups), func(g string) bool { return g == q.Group }), q.Group)
+		case "remove":
+			groups = slices.DeleteFunc(slices.Clone(groups), func(g string) bool { return g == q.Group })
+		}
+		b.ranks[uuid] = groups
+		out["op"], out["group"] = q.Action, q.Group
+	}
+	out["uuid"], out["name"], out["groups"], out["primary_group"] = uuid, "notch", groups, groups[len(groups)-1]
+	raw, _ := json.Marshal(out)
+	return 200, raw
 }
 
 func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (json.RawMessage, error) {

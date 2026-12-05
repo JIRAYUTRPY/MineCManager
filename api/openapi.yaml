@@ -1091,15 +1091,52 @@ paths:
         required: true
         schema: *id001
   /v1/nodes/{nodeId}/ranks:
+    get:
+      summary: Every LuckPerms group on the node's server
+      operationId: get__v1_nodes_nodeId_ranks
+      x-required-scope: ranks:read (or ranks:write)
+      description: Read through the Paper bridge with the LuckPerms API; sorted by weight (highest first), then name.
+      parameters:
+      - $ref: '#/components/parameters/OnBehalfOf'
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        display_name: {type: string}
+                        weight: {type: integer}
+        '403':
+          description: Missing scope, wrong node or address
+        '422':
+          description: LuckPerms is not installed or not enabled
+        '503':
+          description: Paper bridge or agent unavailable (X-MCM-Upstream-Status tells 502/504)
     post:
-      summary: Set, add or remove a player's LuckPerms group on a Fleet server
+      summary: Set, add or remove a player's LuckPerms group, read back after the change
       operationId: post__v1_nodes_nodeId_ranks
       x-required-scope: ranks:write
       description: |
-        The Panel resolves the player (name or UUID) with Mojang and builds `lp user <uuid> parent
-        <action> <group>` itself, run over loopback RCON on the VM; callers never send raw
-        commands. Keys may be limited to some groups (rank_groups), checked on request and again at
-        dispatch. Needs LuckPerms on the server and the server running. Send
+        The Panel resolves the player (name or UUID) with Mojang; the node's Paper bridge changes the
+        player's parent groups with the LuckPerms API (storage, not console commands), so it works for
+        offline players, and answers with the player's groups read back after the change. `set`
+        replaces the parent groups in the global context and makes the group primary; for a key
+        limited by rank_groups it replaces only those groups (and "default"), so groups the key can't
+        grant (e.g. mod, admin) stay. `add` and `remove` change one. Contextual and temporary groups are left alone. Keys may be limited to
+        some groups (rank_groups). Needs the Paper bridge and LuckPerms on the server. Send
         X-MCM-On-Behalf-Of with the website user so the audit shows who asked.
       parameters:
       - $ref: '#/components/parameters/OnBehalfOf'
@@ -1129,22 +1166,22 @@ paths:
             example: {"player": "Notch", "group": "vip", "action": "set"}
       responses:
         '200':
-          description: LuckPerms answered
+          description: The player's groups after the change
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Rank'
-        '202':
-          description: Still running on the VM after 60 s
         '400':
           description: Invalid body
         '403':
           description: Missing ranks:write, wrong node or address, or a group outside the key's rank_groups
         '422':
-          description: Unknown Minecraft account, server not running, RCON not ready or LuckPerms missing
+          description: Unknown Minecraft account, a group that does not exist in LuckPerms, or LuckPerms not installed
+        '503':
+          description: Paper bridge, agent or LuckPerms unavailable; read the player's ranks before retrying a change
   /v1/nodes/{nodeId}/ranks/{player}:
     get:
-      summary: A player's LuckPerms groups on a Fleet server
+      summary: A player's LuckPerms groups (works for offline players)
       operationId: get__v1_nodes_nodeId_ranks_player
       x-required-scope: ranks:read (or ranks:write)
       parameters:
@@ -1162,7 +1199,7 @@ paths:
           type: string
       responses:
         '200':
-          description: Groups parsed from LuckPerms, with its raw reply
+          description: Parent groups (global context) and primary group
           content:
             application/json:
               schema:
@@ -1170,7 +1207,9 @@ paths:
         '403':
           description: Missing scope, wrong node or address
         '422':
-          description: Unknown Minecraft account, server not running, RCON not ready or LuckPerms missing
+          description: Unknown Minecraft account, or LuckPerms not installed
+        '503':
+          description: Paper bridge, agent or LuckPerms unavailable
   /v1/nodes/{nodeId}/rcon:
     post:
       summary: Run one console command on a Fleet server over RCON
@@ -1898,14 +1937,14 @@ components:
       type: object
       properties:
         uuid: {type: string, format: uuid}
-        name: {type: string}
-        op: {type: string, enum: [info, set, add, remove]}
-        group: {type: string}
+        name: {type: string, description: The player's current Mojang name}
+        primary_group: {type: string}
         groups:
           type: array
           items: {type: string}
-          description: Only for info
-        output: {type: string, description: LuckPerms reply, colour codes removed}
+          description: Parent groups in the global context, sorted
+        op: {type: string, enum: [set, add, remove], description: Only on changes}
+        group: {type: string, description: Only on changes}
     Whitelist:
       type: object
       properties:

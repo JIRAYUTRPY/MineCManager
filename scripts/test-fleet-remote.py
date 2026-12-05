@@ -167,17 +167,6 @@ class RemoteTests(unittest.TestCase):
     with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'one line'):remote.rcon_action({'server':'survival','command':bad})
   with patch.object(remote,'active',return_value=False),self.assertRaisesRegex(ValueError,'not running'):remote.rcon_action({'server':'survival','command':'list'})
   self.assertEqual(got,['list'])
- def test_rank_builds_lp_commands_from_validated_parts(self):
-  password='r'*43;port,got=self.fake_rcon(password)
-  self.game_fixture('server-port=25565\nenable-rcon=true\nrcon.port='+str(port)+'\nrcon.password='+password+'\n')
-  uid='069a79f4-44e9-4726-a5be-fca90e38aaf5'
-  with patch.object(remote,'active',return_value=True):
-   out=remote.rank({'server':'survival','uuid':uid,'name':'Notch','group':'vip','op':'set'})
-   self.assertEqual((out['op'],out['group'],out['output']),('set','vip','ok'))
-   remote.rank({'server':'survival','uuid':uid,'op':'info'})
-   for bad in ({'group':'vip; op me','op':'set'},{'group':'VIP','op':'add'},{'group':'vip','op':'permission'},{'uuid':'Notch','group':'vip','op':'set'}):
-    with self.subTest(bad=bad),self.assertRaises(ValueError):remote.rank({'server':'survival','uuid':uid}|bad)
-  self.assertEqual(got,['lp user '+uid+' parent set vip','lp user '+uid+' parent info'])
  def test_whitelist_on_a_server_without_rcon_sets_it_up(self):
   root,units=self.game_fixture('server-port=25565\n')
   with patch.object(remote,'active',return_value=True):

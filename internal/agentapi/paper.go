@@ -10,12 +10,17 @@ import (
 	"time"
 )
 
+var playerGroupsRoute = regexp.MustCompile(`^players/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/groups$`)
 var playerInventoryRoute = regexp.MustCompile(`^players/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/inventory(?:/(?:[0-9]|[1-3][0-9]|40))?$`)
 
 func (a agent) paper(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/paper/")
-	valid := r.Method == "GET" && (path == "players" || path == "resources" || playerInventoryRoute.MatchString(path) && strings.HasSuffix(path, "/inventory"))
+	valid := r.Method == "GET" && (path == "players" || path == "resources" || path == "groups" || playerGroupsRoute.MatchString(path) || playerInventoryRoute.MatchString(path) && strings.HasSuffix(path, "/inventory"))
 	if r.Method == "PUT" && playerInventoryRoute.MatchString(path) && !strings.HasSuffix(path, "/inventory") {
+		valid = true
+	}
+	// Rank changes go through the bridge's LuckPerms API (POST players/<uuid>/groups).
+	if r.Method == "POST" && playerGroupsRoute.MatchString(path) {
 		valid = true
 	}
 	if !valid {
@@ -48,7 +53,7 @@ func (a agent) paper(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("X-Request-ID", r.Header.Get("X-Request-ID"))
 	client := a.paperHTTP
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+		client = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	response, e := client.Do(req)
 	if e != nil {
