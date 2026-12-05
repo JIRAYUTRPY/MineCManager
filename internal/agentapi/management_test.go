@@ -191,3 +191,23 @@ func TestRetryAfterAbandonedStagingFile(t *testing.T) {
 	r.Header.Set("Content-Type", "application/java-archive")
 	request(t, func(w *httptest.ResponseRecorder) { a.plugin(w, r) }, 201)
 }
+func TestConfigEditorMasksRCONPassword(t *testing.T) {
+	a := testAgent(t)
+	original := "server-port=25565\nenable-rcon=true\nrcon.password=SECRET-0123456789-0123456789-0123\nmotd=hi\n"
+	os.WriteFile(filepath.Join(a.root, "server.properties"), []byte(original), 0640)
+	w := httptest.NewRecorder()
+	a.configFile(w, httptest.NewRequest("GET", "/v1/config?path=server.properties", nil))
+	if w.Code != 200 || strings.Contains(w.Body.String(), "SECRET") || !strings.Contains(w.Body.String(), "rcon.password=********") {
+		t.Fatalf("password not masked: %d %s", w.Code, w.Body)
+	}
+	// Saving the masked text keeps the real password; only motd changes.
+	edited := strings.Replace(maskString(original), "motd=hi", "motd=hello", 1)
+	r := httptest.NewRequest("PUT", "/v1/config?path=server.properties", strings.NewReader(edited))
+	r.Header.Set("If-Match", `"`+sum([]byte(original))+`"`)
+	request(t, func(w *httptest.ResponseRecorder) { a.configFile(w, r) }, 200)
+	got, _ := os.ReadFile(filepath.Join(a.root, "server.properties"))
+	if string(got) != strings.Replace(original, "motd=hi", "motd=hello", 1) {
+		t.Fatalf("got %q", got)
+	}
+}
+func maskString(s string) string { return string(maskSecrets("server.properties", []byte(s))) }

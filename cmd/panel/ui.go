@@ -32,6 +32,7 @@ var pages = []panelPage{
 	{"plugins", "/nodes/plugins", "ปลั๊กอิน", "Minecraft", "plugins:read plugins:write", "node"},
 	{"config", "/nodes/config", "ไฟล์ Config", "Minecraft", "configs:read configs:write", "node"},
 	{"snapshots", "/nodes/backups", "สำเนาเซิร์ฟเวอร์", "Minecraft", "backups:read backups:write backups:restore", "node"},
+	{"whitelist", "/nodes/whitelist", "Whitelist", "Minecraft", "whitelist:read whitelist:write", "node"},
 	{"players", "/nodes/players", "ผู้เล่นและ Inventory", "Minecraft", "players:read inventory:read inventory:write resources:read", "node playerUUID"},
 	{"users", "/admin/users", "ผู้ใช้", "ผู้ดูแล", "users:manage", "roleFilter"},
 	{"roles", "/admin/roles", "บทบาทและสิทธิ์", "ผู้ดูแล", "users:manage", "selectedRole"},

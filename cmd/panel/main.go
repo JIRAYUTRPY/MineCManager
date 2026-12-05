@@ -71,7 +71,7 @@ type auditEvent struct {
 var version = "dev"
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true}
+var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true}
 
 func validate(c config) error {
 	if len(c.Keys) == 0 {
@@ -261,6 +261,15 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", event.RequestID)
 	if r.Method == "GET" && r.URL.Path == "/v1/nodes" {
 		id, ok := view.authorize(r, "nodes:read")
+		// Whitelist-only credentials see the Fleet servers whose whitelist they manage.
+		fleetOnly := false
+		if !ok {
+			if wid, wok := view.authorize(r, "whitelist:read"); wok {
+				id, ok, fleetOnly = wid, true, true
+			} else if wid, wok := view.authorize(r, "whitelist:write"); wok {
+				id, ok, fleetOnly = wid, true, true
+			}
+		}
 		event.KeyID = id
 		if !ok {
 			event.Status = 403
@@ -274,7 +283,7 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		out := []map[string]any{}
 		for _, n := range view.cfg.Nodes {
-			if view.allowedNode(id, n.ID) {
+			if view.allowedNode(id, n.ID) && (!fleetOnly || n.Fleet) {
 				out = append(out, map[string]any{"id": n.ID, "fleet": n.Fleet})
 			}
 		}
@@ -325,11 +334,18 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "backups:write"
 	case len(parts) == 6 && parts[3] == "backups" && parts[5] == "restore" && r.Method == "POST":
 		scope = "backups:restore"
+	case endpoint == "whitelist" && r.Method == "GET":
+		scope = "whitelist:read"
+	case endpoint == "whitelist" && r.Method == "POST" || len(parts) == 5 && parts[3] == "whitelist" && r.Method == "DELETE":
+		scope = "whitelist:write"
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	id, ok := view.authorize(r, scope)
+	if !ok && scope == "whitelist:read" {
+		id, ok = view.authorize(r, "whitelist:write")
+	}
 	event.KeyID = id
 	event.NodeID = nodeID
 	if endpoint == "config" {
@@ -354,6 +370,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if endpoint == "catalog" {
 		s.catalog(w, r, *node, event)
+		return
+	}
+	if parts[3] == "whitelist" {
+		s.nodeWhitelist(w, r, *node, parts, id, event)
 		return
 	}
 	var body io.Reader
@@ -491,6 +511,7 @@ func main() {
 			return s.record(auditEvent{RequestID: requestID(), KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 		}}
 		s.fleet.OnAgent = s.registerFleetNode
+		s.fleet.ActionGuard = s.fleetActionGuard
 		// VM agents dial in here (mutual TLS with the vault CA). Without MCM_AGENT_URL the Panel
 		// holds an SSH reverse tunnel per VM to this address, so it can stay on loopback.
 		s.fleet.RequireAgent = true

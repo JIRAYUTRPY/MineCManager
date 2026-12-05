@@ -370,6 +370,106 @@ async function rollback(sv) {
   if ((await Panel.askText(msg)) !== sv.server) return;
   await job('migrate', { server: sv.server, rollback: true, confirm: sv.server }, true);
 }
+// Server settings: eula.txt and the server.properties keys remote.py allows, as a form.
+const settingFields = [
+  ['motd', 'ข้อความใต้ชื่อ server (MOTD)', 'text'],
+  ['max-players', 'ผู้เล่นสูงสุด', 'number', 1, 1000],
+  ['difficulty', 'ความยาก', ['peaceful', 'easy', 'normal', 'hard']],
+  ['gamemode', 'โหมดเริ่มต้น', ['survival', 'creative', 'adventure', 'spectator']],
+  ['view-distance', 'View distance (chunk)', 'number', 2, 32],
+  ['simulation-distance', 'Simulation distance (chunk)', 'number', 2, 32],
+  ['spawn-protection', 'Spawn protection (บล็อก)', 'number', 0, 1000],
+  ['level-seed', 'Seed (มีผลกับโลกใหม่เท่านั้น)', 'text'],
+  ['online-mode', 'Online mode (บัญชีแท้เท่านั้น)', 'bool'],
+  ['white-list', 'เปิด whitelist', 'bool'],
+  ['enforce-whitelist', 'เตะผู้เล่นที่ไม่อยู่ใน whitelist', 'bool'],
+  ['pvp', 'PvP', 'bool'],
+  ['allow-flight', 'อนุญาตการบิน', 'bool'],
+  ['allow-nether', 'เปิด Nether', 'bool'],
+  ['hardcore', 'Hardcore', 'bool'],
+  ['force-gamemode', 'บังคับโหมดเริ่มต้นทุกครั้งที่เข้า', 'bool'],
+  ['enable-command-block', 'Command block', 'bool']
+];
+let editing = null,
+  loadedSettings = null;
+const settingInput = (key) => $('set-' + key);
+function buildSettingsForm() {
+  if (!$('settingsFields') || $('settingsFields').children.length) return;
+  for (const [key, label, kind, min, max] of settingFields) {
+    const l = document.createElement('label');
+    let input;
+    if (Array.isArray(kind)) {
+      input = document.createElement('select');
+      input.append(...kind.map((o) => new Option(o, o)));
+    } else {
+      input = document.createElement('input');
+      input.type = kind === 'bool' ? 'checkbox' : kind;
+      if (kind === 'number') Object.assign(input, { min, max, required: true });
+      if (kind === 'text') input.maxLength = key === 'motd' ? 200 : 64;
+    }
+    input.id = 'set-' + key;
+    if (kind === 'bool') {
+      l.className = 'check';
+      l.append(input, ' ' + label);
+    } else l.append(label, input);
+    $('settingsFields').append(l);
+  }
+  settingInput('online-mode').addEventListener('change', () => ($('onlineWarn').hidden = settingInput('online-mode').checked));
+}
+// quietJob runs a job without opening the job console (reads such as loading a form).
+async function quietJob(action, input) {
+  const j = await Panel.api('/v1/fleet/jobs', 'POST', { host: v('host'), action, input });
+  return Panel.waitJob(j.id);
+}
+const unknownAction = (e) => (/unknown action/.test(e.message) ? Error('agent บน VM นี้เก่าเกินไป: กด "ติดตั้ง Agent ใหม่ / อัปเดต" ที่หน้าเครื่อง VM ก่อน') : e);
+async function openSettings(sv) {
+  buildSettingsForm();
+  editing = sv;
+  loadedSettings = null;
+  $('settingsFrom').textContent = 'กำลังอ่านค่าของ ' + sv.server + '…';
+  $('saveSettings').disabled = true;
+  $('settingsDialog').showModal();
+  let cur;
+  try {
+    cur = await quietJob('settings', { server: sv.server });
+  } catch (e) {
+    $('settingsDialog').close();
+    throw unknownAction(e);
+  }
+  if (editing !== sv) return;
+  loadedSettings = cur;
+  $('set-eula').checked = cur.eula;
+  for (const [key, , kind] of settingFields) {
+    const input = settingInput(key),
+      value = cur.properties[key];
+    if (kind === 'bool') input.checked = value === true;
+    else input.value = value ?? '';
+  }
+  $('onlineWarn').hidden = cur.properties['online-mode'] !== false;
+  $('settingsFrom').textContent = sv.server + ' · พอร์ต ' + (cur.port || sv.port) + (cur.eula ? '' : ' · ยังไม่ยอมรับ EULA');
+  $('saveSettings').disabled = false;
+}
+bind('saveSettings', async () => {
+  const sv = editing,
+    cur = loadedSettings;
+  if (!sv || !cur) return;
+  if (!$('settingsDialog').querySelector('form').reportValidity()) return;
+  const set = {};
+  if ($('set-eula').checked !== cur.eula) set.eula = $('set-eula').checked;
+  for (const [key, , kind] of settingFields) {
+    const input = settingInput(key);
+    const value = kind === 'bool' ? input.checked : kind === 'number' ? Number(input.value) : input.value;
+    const before = cur.properties[key];
+    if (before === undefined ? (kind === 'bool' ? value : value !== '') : value !== before) set[key] = value;
+  }
+  if (!Object.keys(set).length) return $('settingsDialog').close();
+  if (set.eula === false && !(await Panel.ask('ยกเลิกการยอมรับ EULA แล้ว ' + sv.server + ' จะเริ่มไม่ได้จนกว่าจะยอมรับอีกครั้ง ต่อไหม?'))) return;
+  $('settingsDialog').close();
+  const out = await job('settings', { server: sv.server, set }, true);
+  Panel.message(
+    out.restart_required?.length ? 'บันทึกแล้ว · restart ' + sv.server + ' เพื่อใช้ค่า: ' + out.restart_required.join(', ') : 'บันทึกแล้ว'
+  );
+});
 // Rows are rebuilt only when their data changed, and never under an open row menu: the redraw
 // waits until the menu closes, so a status push every few seconds cannot close it mid-click.
 let serversKey = '',
@@ -424,6 +524,8 @@ function renderServers(st) {
           { text: 'รีสตาร์ต', onclick: () => serverAction(sv, 'restart'), disabled: !sv.active },
           { text: 'หยุด', onclick: () => serverAction(sv, 'stop'), disabled: !sv.active, danger: true },
           { text: 'สถานะ service', onclick: () => serverAction(sv, 'status') },
+          { text: 'ตั้งค่า server / EULA…', onclick: () => run(() => openSettings(sv))() },
+          { text: 'Whitelist…', onclick: () => location.assign('/nodes/whitelist?node=' + encodeURIComponent(st.host.id + '-' + sv.server)) },
           { text: 'เปลี่ยนเวอร์ชัน…', onclick: () => openMigrate(sv) },
           sv.previous && { text: 'ย้อนกลับเป็น ' + sv.previous.platform + ' ' + sv.previous.version + '…', onclick: () => rollback(sv), danger: true }
         ])
@@ -450,7 +552,7 @@ function agentBanner() {
   return b;
 }
 // Buttons that run on a VM are disabled without a connected agent (the API refuses them too).
-const ungated = '#hosts details.fold button, #agentCard button, #jobConsole button, #modal button, #refreshJobs, .vm-head button, #migrateDialog button[value=cancel]';
+const ungated = '#hosts details.fold button, #agentCard button, #jobConsole button, #modal button, #refreshJobs, .vm-head button, #migrateDialog button[value=cancel], #settingsDialog button[value=cancel]';
 function gate() {
   const page = document.body.dataset.page;
   if (!$('host') || ['cloud', 'jobs', 'updates'].includes(page)) return;

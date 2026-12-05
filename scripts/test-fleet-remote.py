@@ -103,6 +103,70 @@ class RemoteTests(unittest.TestCase):
   root=remote.BASE/'survival';root.mkdir();(root/'link').symlink_to('/etc/passwd');(remote.STATE/'servers'/'survival.json').write_text(json.dumps({'path':str(root)}));calls=[]
   with patch.object(remote,'snapshot_active',side_effect=[True,False]),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),self.assertRaises(ValueError):remote.backup({'server':'survival'})
   self.assertEqual(calls[-1],('systemctl','start','mcm-survival.service'))
+ def game_fixture(self, properties):
+  root=remote.BASE/'survival';root.mkdir();(root/'server.properties').write_text(properties,encoding='latin-1')
+  (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'server':'survival','port':25565,'path':str(root)}))
+  units=self.base/'units';units.mkdir()
+  for x in (patch.object(remote,'UNITS',units),patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown'),patch.object(remote,'run')):
+   x.start();self.addCleanup(x.stop)
+  return root,units
+ def fake_rcon(self, password):
+  """A one-connection-at-a-time RCON server on loopback that records the commands it gets."""
+  import socket,struct,threading
+  srv=socket.socket();srv.bind(('127.0.0.1',0));srv.listen();self.addCleanup(srv.close);got=[]
+  def serve():
+   while True:
+    try:c,_=srv.accept()
+    except OSError:return
+    with c:
+     try:
+      while True:
+       n,=struct.unpack('<i',c.recv(4));data=b''
+       while len(data)<n:data+=c.recv(n-len(data))
+       rid,kind=struct.unpack('<ii',data[:8]);body=data[8:-2].decode()
+       if kind==3:c.sendall(remote.rcon_packet(rid if body==password else -1,2,''))
+       else:got.append(body);c.sendall(remote.rcon_packet(rid,0,'ok'))
+     except (struct.error,OSError):pass
+  threading.Thread(target=serve,daemon=True).start()
+  return srv.getsockname()[1],got
+ def test_settings_form_changes_only_allowed_keys(self):
+  root,units=self.game_fixture('#Minecraft server properties\nserver-port=25565\nmotd=A Minecraft Server\npvp=true\nmax-players=20\n')
+  with patch.object(remote,'active',return_value=False):
+   before=remote.settings({'server':'survival'})
+   self.assertEqual((before['eula'],before['properties']['pvp'],before['properties']['max-players'],before['rcon']),(False,True,20,False))
+   out=remote.settings({'server':'survival','set':{'eula':True,'motd':'สวัสดี: hi=1','max-players':50,'pvp':False,'difficulty':'hard'}})
+   for bad in ({'server-port':1},{'rcon.password':'x'},{'max-players':0},{'motd':'a\nb'},{'difficulty':'insane'},{'pvp':'no'}):
+    with self.subTest(bad=bad),self.assertRaises(ValueError):remote.settings({'server':'survival','set':bad})
+  text=(root/'server.properties').read_text(encoding='latin-1')
+  self.assertTrue(text.startswith('#Minecraft server properties\nserver-port=25565\n'));self.assertIn('pvp=false',text);self.assertIn('\\u0e2a',text)
+  self.assertEqual(out['properties']['motd'],'สวัสดี: hi=1');self.assertEqual(out['properties']['max-players'],50);self.assertTrue(out['eula'])
+  self.assertRegex((root/'eula.txt').read_text(),'(?m)^eula=true$')
+  # The form also prepares RCON so whitelist changes reach a running server.
+  self.assertTrue(out['rcon']);self.assertIn('! -i lo -j DROP',(units/'mcm-survival.service.d'/'40-mcm-rcon.conf').read_text())
+  self.assertNotIn('rcon.password',json.dumps(out))
+ def test_whitelist_add_remove_reload_over_rcon(self):
+  password='p'*43;port,got=self.fake_rcon(password)
+  root,_=self.game_fixture('server-port=25565\nwhite-list=true\nenforce-whitelist=true\nenable-rcon=true\nrcon.port='+str(port)+'\nrcon.password='+password+'\n')
+  a={'uuid':'069a79f4-44e9-4726-a5be-fca90e38aaf5','name':'Notch'};b={'uuid':'853c80ef-3c37-49fd-aa49-938b674adae6','name':'jeb_'}
+  with patch.object(remote,'active',return_value=True):
+   with self.assertRaisesRegex(ValueError,'verified'):remote.whitelist({'server':'survival','op':'add','players':['Notch']})
+   out=remote.whitelist({'server':'survival','op':'add','players':[a,b]})
+   self.assertEqual((out['applied'],out['enabled'],out['players']),('live',True,[a,b]))
+   self.assertEqual(json.loads((root/'whitelist.json').read_text()),[a,b])
+   out=remote.whitelist({'server':'survival','op':'remove','players':['NOTCH']})
+   self.assertEqual(out['players'],[b])
+   with self.assertRaisesRegex(ValueError,'not on the whitelist'):remote.whitelist({'server':'survival','op':'remove','players':['nobody']})
+   self.assertEqual(remote.whitelist({'server':'survival'})['players'],[b])
+  self.assertEqual(got,['whitelist reload','whitelist reload','kick Notch Removed from the whitelist'])
+ def test_whitelist_on_a_server_without_rcon_sets_it_up(self):
+  root,units=self.game_fixture('server-port=25565\n')
+  with patch.object(remote,'active',return_value=True):
+   out=remote.whitelist({'server':'survival','op':'add','players':[{'uuid':'069a79f4-44e9-4726-a5be-fca90e38aaf5','name':'Notch'}]})
+  self.assertEqual(out['applied'],'restart')
+  props=remote.read_properties(root)
+  self.assertEqual(props['enable-rcon'],'true');self.assertGreaterEqual(len(props['rcon.password']),32);self.assertNotEqual(props['rcon.port'],'25565')
+  self.assertIn('--dport '+props['rcon.port']+' ! -i lo -j DROP',(units/'mcm-survival.service.d'/'40-mcm-rcon.conf').read_text())
+  with self.assertRaisesRegex(ValueError,'unknown server'):remote.whitelist({'server':'creative'})
  def test_invalid_deploy_has_no_os_side_effects(self):
   with patch.object(remote,'run') as run,self.assertRaises(ValueError):remote.deploy({'server':'bad;id','port':25565,'ram_mb':2048,'eula':True})
   run.assert_not_called()
@@ -117,7 +181,8 @@ class RemoteTests(unittest.TestCase):
   with patch.object(remote,'UNITS',units),patch.object(remote,'JVMS',jvms),patch.object(remote,'metrics',return_value={'ram_total':8<<30}),patch.object(remote,'resolve',return_value=('https://official.invalid/server.jar',hashlib.sha256(payload).hexdigest(),'sha256',21,'1')),patch.object(remote.urllib.request,'urlopen',return_value=io.BytesIO(payload)),patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown'),patch.object(pathlib.Path,'read_text',read_text),patch.object(remote,'follow_journal',return_value=True):
    result=remote.deploy({'server':'survival','platform':'paper','version':'1.21.11','port':25565,'ram_mb':2048,'eula':True})
   self.assertEqual(result['java'],21);self.assertEqual((remote.BASE/'survival'/'server.jar').read_bytes(),payload)
-  self.assertIn('-Xmx2048M', (units/'mcm-survival.service').read_text());self.assertEqual(calls[-1],('systemctl','enable','--now','mcm-survival.service'))
+  self.assertIn('-Xmx2048M', (units/'mcm-survival.service').read_text());self.assertIn('enable-rcon=true',(remote.BASE/'survival'/'server.properties').read_text());self.assertTrue((units/'mcm-survival.service.d'/'40-mcm-rcon.conf').exists())
+  self.assertTrue((remote.BASE/'survival'/'eula.txt').read_text().endswith('eula=true\n'));self.assertEqual(calls[-1],('systemctl','enable','--now','mcm-survival.service'))
  def migrate_fixture(self):
   root=remote.BASE/'survival';root.mkdir();(root/'world').mkdir();(root/'world'/'level.dat').write_bytes(b'old world');(root/'server.jar').write_bytes(b'old jar')
   units=self.base/'units';units.mkdir();jvms=self.base/'jvms'

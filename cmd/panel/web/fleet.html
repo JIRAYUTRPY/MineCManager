@@ -77,6 +77,15 @@
 <p class="callout warn">ย้อนเวอร์ชันลงไม่ได้ เพราะ Minecraft เปิด world ที่บันทึกด้วยเวอร์ชันใหม่กว่าไม่ได้ · ตรวจว่า plugin/mod ทุกตัวรองรับเวอร์ชันใหม่ · เปลี่ยน platform ได้เฉพาะ Vanilla → Paper/Purpur และ Paper ↔ Purpur</p>
 <menu><button value="cancel" formnovalidate>ยกเลิก</button><button id="migrate" type="button" class="primary">เปลี่ยนเวอร์ชัน</button></menu>
 </form></dialog>
+<dialog id="settingsDialog" class="sheet" aria-labelledby="settingsTitle"><form method="dialog">
+<h2 id="settingsTitle">ตั้งค่า server</h2>
+<p id="settingsFrom" class="hint">กำลังอ่านค่าจาก server…</p>
+<label class="check"><input id="set-eula" type="checkbox"> ยอมรับ <a href="https://www.minecraft.net/eula" target="_blank" rel="noreferrer">Minecraft EULA</a> (ถ้าไม่ยอมรับ server จะไม่เริ่ม)</label>
+<div id="settingsFields" class="grid"></div>
+<p class="callout warn" id="onlineWarn" hidden>ปิด online-mode แล้วใครก็ตั้งชื่อเลียนแบบผู้เล่นใน whitelist เข้ามาได้ · Panel รับ whitelist เฉพาะบัญชีแท้ จึงควรเปิดไว้</p>
+<p class="hint">ค่าส่วนใหญ่มีผลหลัง restart · เปิด/ปิด whitelist มีผลทันทีผ่าน RCON · พอร์ตและ RCON จัดการโดย Panel</p>
+<menu><button value="cancel" formnovalidate>ยกเลิก</button><button id="saveSettings" type="button" class="primary">บันทึก</button></menu>
+</form></dialog>
 {{end}}
 
 {{define "files"}}

@@ -123,7 +123,101 @@ bind('catalogInstall', async () => {
 function nodeSelected() {
   run(loadPlugins)();
   run(loadCatalog)();
+  run(loadWhitelist)();
 }
+// Whitelist page: each read or change is a job on the VM, answered when it finishes.
+const applied = {
+  live: 'มีผลทันที',
+  restart: 'บันทึกแล้ว · restart server 1 ครั้งเพื่อเปิด RCON ให้ Panel แล้วครั้งต่อไปจะมีผลทันที',
+  'next-start': 'บันทึกแล้ว · มีผลเมื่อเริ่ม server'
+};
+let whitelistSeq = 0;
+function whitelistPath() {
+  return nodePath() + 'whitelist';
+}
+function renderWhitelist(data) {
+  const state = $('whitelistState');
+  const badge = (text, kind) => {
+    const b = document.createElement('span');
+    b.className = 'server-state';
+    b.dataset.active = String(kind === 'ok');
+    b.textContent = text;
+    return b;
+  };
+  state.replaceChildren(
+    badge(data.enabled ? 'whitelist เปิดอยู่' : 'whitelist ปิดอยู่: ใครก็เข้าได้', data.enabled ? 'ok' : 'warn'),
+    data.enforce ? badge('เตะผู้เล่นที่ถูกลบทันที', 'ok') : '',
+    data.online_mode ? badge('online-mode: บัญชีแท้เท่านั้น', 'ok') : badge('online-mode ปิด: ชื่อปลอมเข้าได้', 'warn')
+  );
+  if (!data.enabled) state.append(' เปิดได้ที่ ติดตั้ง Minecraft → จัดการ → ตั้งค่า server');
+  const canWrite = !!$('whitelistForm');
+  $('whitelistRows').replaceChildren(
+    ...data.players.map((p) => {
+      const tr = document.createElement('tr'),
+        name = document.createElement('td'),
+        id = document.createElement('td'),
+        actions = document.createElement('td'),
+        code = document.createElement('code');
+      name.textContent = p.name;
+      code.textContent = p.uuid;
+      id.append(code);
+      if (canWrite) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'ghost danger';
+        remove.textContent = 'ลบ';
+        remove.onclick = run(async () => {
+          if (!(await Panel.ask('ลบ ' + p.name + ' ออกจาก whitelist?'))) return;
+          const out = await api(whitelistPath() + '/' + encodeURIComponent(p.uuid), 'DELETE');
+          renderWhitelist(out);
+          Panel.message('ลบ ' + p.name + ' แล้ว · ' + applied[out.applied]);
+        });
+        actions.append(remove);
+      }
+      tr.append(name, id, actions);
+      return tr;
+    })
+  );
+  $('whitelistEmpty').hidden = data.players.length > 0;
+}
+async function loadWhitelist() {
+  if (!$('whitelistRows') || !val('node')) return;
+  const seq = ++whitelistSeq;
+  $('whitelistCurl').textContent =
+    'curl -X POST ' + location.origin + '/v1/' + whitelistPath() + ' \\\n  -H "Authorization: Bearer $MCM_KEY" -H "Content-Type: application/json" \\\n  -d \'{"players": ["Notch"]}\'';
+  $('whitelistState').textContent = 'กำลังอ่าน whitelist จาก server…';
+  $('whitelistRows').replaceChildren();
+  $('whitelistEmpty').hidden = true;
+  let data;
+  try {
+    data = await Panel.api('/v1/' + whitelistPath());
+  } catch (e) {
+    if (seq === whitelistSeq) $('whitelistState').textContent = '';
+    throw /unknown action/.test(e.message) ? Error('agent บน VM นี้เก่าเกินไป: อัปเดต Agent ที่หน้าเครื่อง VM ก่อน') : e;
+  }
+  if (seq !== whitelistSeq) return;
+  if (data.job) return ($('whitelistState').textContent = 'VM ยังทำงานไม่เสร็จ · กดรีเฟรชอีกครั้ง');
+  renderWhitelist(data);
+}
+bind('whitelistReload', loadWhitelist);
+$('whitelistForm')?.addEventListener(
+  'submit',
+  run(async (e) => {
+    e.preventDefault();
+    const players = val('whitelistPlayers').split(/[\s,]+/).filter(Boolean);
+    if (!players.length) return;
+    $('whitelistAdd').disabled = true;
+    try {
+      const out = await api(whitelistPath(), 'POST', { players });
+      if (out.job) return Panel.message('VM ยังทำงานไม่เสร็จ · กดรีเฟรชอีกครั้งในไม่กี่วินาที');
+      renderWhitelist(out);
+      $('whitelistPlayers').value = '';
+      Panel.message('เพิ่ม ' + players.join(', ') + ' แล้ว · ' + applied[out.applied]);
+    } finally {
+      $('whitelistAdd').disabled = false;
+    }
+  })
+);
 $('node')?.addEventListener('change', nodeSelected);
 bind('pluginInfo', async () => {
   const v = await api(nodePath() + 'plugins/' + encodeURIComponent(val('plugin')));
@@ -249,6 +343,7 @@ run(async () => {
   if (node?.tagName === 'SELECT') {
     let nodes = await Panel.api('/v1/nodes');
     // On the status page the Fleet table already lists Fleet servers with their controls.
+    if ($('whitelistRows')) nodes = nodes.filter((n) => n.fleet);
     if ($('fleetServers') && $('agentNodes')) {
       nodes = nodes.filter((n) => !n.fleet);
       $('agentNodesEmpty').hidden = nodes.length > 0;
