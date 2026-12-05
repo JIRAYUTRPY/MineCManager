@@ -214,6 +214,9 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 			}
 		}
 		out = map[string]any{"eula": b.eula, "properties": b.props, "port": "25565", "rcon": true, "restart_required": restart, "applied_live": []string{}}
+	case "rcon":
+		reply := map[string]string{"list": "There are 0 of a max of 20 players online: "}[q["command"].(string)]
+		out = map[string]any{"command": q["command"], "output": reply}
 	case "whitelist", "whitelist-list":
 		switch q["op"] {
 		case "add":
@@ -384,6 +387,7 @@ func TestFleetBrowser(t *testing.T) {
 	modrinthAPI, modrinthCDN, catalogHTTP = catalogSrv.URL, map[string]bool{catalogURL.Hostname(): true}, catalogSrv.Client()
 	defer func() { modrinthAPI, modrinthCDN, catalogHTTP = oldAPI, oldCDN, oldHTTP }()
 	s.fleet.OnAgent = s.registerFleetNode
+	s.fleet.ActionGuard = s.fleetActionGuard
 	s.fleet.RequireAgent = true
 	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(s.fleet.ServeAgent))
 	endpoint.TLS = s.fleet.AgentTLS()

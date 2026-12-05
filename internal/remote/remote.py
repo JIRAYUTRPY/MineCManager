@@ -748,6 +748,17 @@ def rcon_command(sid, command):
     except OSError:
         log('ต่อ RCON ไม่ได้ (server ยังไม่ได้ restart หลังเปิด RCON?)');return None
 
+def rcon_action(q):
+    """Run one console command over RCON (loopback) on a running server; returns its reply."""
+    sid=ident(q['server']);root=server_root(sid);command=q.get('command')
+    if not isinstance(command,str) or not 1<=len(command)<=1000 or any(ord(c)<32 or ord(c)==127 for c in command):raise ValueError('command: one line of 1-1000 characters')
+    if not active(sid):raise ValueError(sid+' is not running; start it before sending console commands')
+    if ensure_rcon(sid,root,int(read_properties(root).get('server-port') or metadata(sid)['port'])):
+        raise ValueError('RCON was just enabled for '+sid+'; restart the server once, then send the command again')
+    reply=rcon_command(sid,command.lstrip('/'))
+    if reply is None:raise ValueError('RCON did not answer; restart '+sid+' once if RCON was enabled recently')
+    return {'command':command.lstrip('/'),'output':re.sub('\u00a7.','',reply)}
+
 def read_whitelist(root):
     path=root/'whitelist.json'
     if not path.exists():return []
@@ -811,6 +822,7 @@ def main(q):
             sid=ident(q['server']);return {'backups':[{'name':p.name,'bytes':p.stat().st_size} for p in (STATE/'backups'/sid).glob('*.tar.gz')]}
         if action=='service':return service_action(q)
         if action=='settings':return settings(q)
+        if action=='rcon':return rcon_action(q)
         if action in ('whitelist','whitelist-list'):return whitelist(q|({'op':'list'} if action=='whitelist-list' else {}))
         if action=='command':
             command=q.get('command','')

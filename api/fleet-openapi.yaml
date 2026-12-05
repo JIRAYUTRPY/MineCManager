@@ -193,6 +193,7 @@ paths:
         - migrate: {server, platform?, version, confirm:server-id, start?:bool} moves a server to a newer release (or vanilla→paper/purpur, paper↔purpur), never down. It downloads and verifies the new JAR first, stops the server, archives the whole tree (result `backup`), swaps the JAR and the unit's Java, then starts it again if it was running. `{server, rollback:true, confirm}` restores that archive and the previous release.
         - settings: {server} reads, {server, set:{eula?:bool, <key>:value}} changes eula.txt and these server.properties keys only: motd, max-players, difficulty, gamemode, force-gamemode, hardcore, pvp, online-mode, white-list, enforce-whitelist, allow-flight, allow-nether, enable-command-block, spawn-protection, view-distance, simulation-distance, level-seed. Returns {eula, properties, port, rcon, restart_required, applied_live}; the RCON password is never returned
         - whitelist-list: {server}; whitelist: {server, op:add, players:[name-or-uuid]} (the Panel resolves every entry with Mojang first; unknown accounts fail the job) or {server, op:remove, players:[name-or-uuid]}. Returns {players, enabled, enforce, online_mode, applied:live|restart|next-start}. Also runs for actors holding only whitelist:read / whitelist:write on that node (see the Panel API /v1/nodes/{node}/whitelist)
+        - rcon: {server, command:one-line} runs one console command over loopback RCON on a running server; returns {command, output}. Also runs for rcon:execute actors on that node, within their key's rcon_commands (Panel API /v1/nodes/{node}/rcon)
         - vm-agent-install: {} installs mcm-vm-agent (root) over SSH; it dials back to the Panel, then every other job runs through it. Binary, certificates and token are added at dispatch, never stored. Other VM jobs return 409 until the VM's agent is connected
         - dns: {zone:zone-id, name, type:A|AAAA|CNAME|SRV, content, data:SRV-object, record_id:optional, web:boolean}
         - r2-list: {}
@@ -220,7 +221,7 @@ paths:
                 host: {type: string}
                 action:
                   type: string
-                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, migrate, r2-restore, vm-agent-install, dns, r2-list, r2-download, dns-bind, dns-unbind, tunnel-setup, tunnel-remove, panel-dns, storage-test, settings, whitelist, whitelist-list]
+                  enum: [metrics, servers, deploy, files, read, write, service, command, backup, backups, restore, migrate, r2-restore, vm-agent-install, dns, r2-list, r2-download, dns-bind, dns-unbind, tunnel-setup, tunnel-remove, panel-dns, storage-test, settings, whitelist, whitelist-list, rcon]
                 input: {type: object, additionalProperties: true}
       responses:
         '202': {description: Queued job; poll /jobs/id}

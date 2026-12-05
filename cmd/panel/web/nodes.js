@@ -124,6 +124,8 @@ function nodeSelected() {
   run(loadPlugins)();
   run(loadCatalog)();
   run(loadWhitelist)();
+  rconTarget();
+  if ($('propsForm') && $('readConfig')) run(readConfig)();
 }
 // Whitelist page: each read or change is a job on the VM, answered when it finishes.
 const applied = {
@@ -249,13 +251,163 @@ bind('deletePlugin', async () => {
       'If-Match': '"' + val('pluginHash') + '"'
     });
 });
-bind('readConfig', async () => {
+// Config page: server.properties and eula.txt (key=value files) are edited as a form. Each field
+// rewrites only its own line, so comments, order and unknown keys stay as they are.
+const propGroups = ['ทั่วไป', 'ผู้เล่นและ whitelist', 'โลก', 'ประสิทธิภาพ', 'เครือข่าย'];
+const propMeta = {
+  eula: ['ยอมรับ Minecraft EULA (ถ้าไม่ยอมรับ server จะไม่เริ่ม)', 'bool', 0],
+  motd: ['ข้อความใต้ชื่อ server (MOTD)', 'text', 0],
+  'max-players': ['ผู้เล่นสูงสุด', [1, 100000], 0],
+  difficulty: ['ความยาก', ['peaceful', 'easy', 'normal', 'hard'], 0],
+  gamemode: ['โหมดเริ่มต้น', ['survival', 'creative', 'adventure', 'spectator'], 0],
+  'force-gamemode': ['บังคับโหมดเริ่มต้นทุกครั้งที่เข้า', 'bool', 0],
+  hardcore: ['Hardcore', 'bool', 0],
+  pvp: ['PvP', 'bool', 0],
+  'allow-flight': ['อนุญาตการบิน', 'bool', 0],
+  'enable-command-block': ['Command block', 'bool', 0],
+  'online-mode': ['Online mode (บัญชีแท้เท่านั้น)', 'bool', 1],
+  'white-list': ['เปิด whitelist', 'bool', 1],
+  'enforce-whitelist': ['เตะผู้เล่นที่ไม่อยู่ใน whitelist', 'bool', 1],
+  'player-idle-timeout': ['เตะผู้เล่นที่ไม่ขยับ (นาที, 0 = ปิด)', [0, 1440], 1],
+  'op-permission-level': ['ระดับสิทธิ์ OP', [1, 4], 1],
+  'hide-online-players': ['ซ่อนรายชื่อผู้เล่นออนไลน์', 'bool', 1],
+  'enforce-secure-profile': ['บังคับ secure chat profile', 'bool', 1],
+  'level-name': ['ชื่อโฟลเดอร์โลก', 'text', 2],
+  'level-seed': ['Seed (มีผลกับโลกใหม่เท่านั้น)', 'text', 2],
+  'level-type': ['ประเภทโลก (โลกใหม่)', ['minecraft:normal', 'minecraft:flat', 'minecraft:large_biomes', 'minecraft:amplified', 'minecraft:single_biome_surface'], 2],
+  'generate-structures': ['สร้างสิ่งก่อสร้าง (โลกใหม่)', 'bool', 2],
+  'allow-nether': ['เปิด Nether', 'bool', 2],
+  'spawn-protection': ['Spawn protection (บล็อก)', [0, 10000], 2],
+  'max-world-size': ['ขนาดโลกสูงสุด (บล็อก)', [1, 29999984], 2],
+  'view-distance': ['View distance (chunk)', [2, 32], 3],
+  'simulation-distance': ['Simulation distance (chunk)', [2, 32], 3],
+  'max-tick-time': ['Max tick time (ms, -1 = ปิด watchdog)', [-1, 600000], 3],
+  'network-compression-threshold': ['Network compression threshold', [-1, 65535], 3],
+  'entity-broadcast-range-percentage': ['ระยะแสดง entity (%)', [10, 1000], 3],
+  'sync-chunk-writes': ['เขียน chunk แบบ sync', 'bool', 3],
+  'server-port': ['พอร์ตเกม', [1, 65535], 4],
+  'server-ip': ['IP ที่ bind (ว่าง = ทุก interface)', 'text', 4],
+  'enable-status': ['ตอบสถานะใน server list', 'bool', 4],
+  'enable-query': ['เปิด query (GameSpy4)', 'bool', 4],
+  'query.port': ['พอร์ต query', [1, 65535], 4]
+};
+// Keys the Panel manages (RCON for whitelist and settings jobs): shown, never edited here.
+const propManaged = new Set(['enable-rcon', 'rcon.port', 'rcon.password', 'broadcast-rcon-to-ops']);
+const propUnescape = (v) =>
+  v.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, c) => (c.length === 5 ? String.fromCharCode(parseInt(c.slice(1), 16)) : { n: '\n', t: '\t', r: '\r', f: '\f' }[c] ?? c));
+const propEscape = (v) =>
+  [...v].map((c) => ('\\=:#!'.includes(c) ? '\\' + c : c.charCodeAt(0) < 32 || c.charCodeAt(0) > 126 ? '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0') : c)).join('');
+const isPropsFile = (path) => path === 'eula.txt' || path.endsWith('.properties');
+function propLines(text) {
+  return text.split('\n').map((raw) => {
+    const t = raw.trimStart();
+    if (!t || t[0] === '#' || t[0] === '!' || !raw.includes('=')) return { raw };
+    const i = raw.indexOf('=');
+    return { raw, key: raw.slice(0, i).trim(), value: propUnescape(raw.slice(i + 1).replace(/\r$/, '')) };
+  });
+}
+let formLines = null;
+function renderPropsForm(text) {
+  formLines = propLines(text);
+  const readonly = $('propsForm').hasAttribute('data-readonly');
+  const groups = propGroups.map((title) => {
+    const box = document.createElement('fieldset'),
+      legend = document.createElement('legend'),
+      grid = document.createElement('div');
+    legend.textContent = title;
+    grid.className = 'grid';
+    box.append(legend, grid);
+    return box;
+  });
+  const other = document.createElement('details'),
+    otherGrid = document.createElement('div');
+  other.className = 'fold';
+  other.innerHTML = '<summary>ค่าอื่นๆ</summary>';
+  otherGrid.className = 'grid';
+  other.append(otherGrid);
+  let others = 0;
+  formLines.forEach((line, index) => {
+    if (!line.key) return;
+    const meta = propMeta[line.key];
+    const kind = meta ? meta[1] : /^(true|false)$/.test(line.value) ? 'bool' : /^-?\d+$/.test(line.value) ? [-2147483648, 2147483647] : 'text';
+    const label = document.createElement('label');
+    let input;
+    if (Array.isArray(kind) && typeof kind[0] === 'string') {
+      input = document.createElement('select');
+      const options = kind.includes(line.value) ? kind : [line.value, ...kind];
+      input.append(...options.map((o) => new Option(o, o)));
+      input.value = line.value;
+    } else {
+      input = document.createElement('input');
+      if (kind === 'bool') {
+        input.type = 'checkbox';
+        input.checked = line.value.trim() === 'true';
+      } else {
+        input.type = Array.isArray(kind) ? 'number' : 'text';
+        if (Array.isArray(kind)) Object.assign(input, { min: kind[0], max: kind[1], step: 1 });
+        input.value = line.value;
+      }
+    }
+    input.dataset.line = index;
+    input.disabled = readonly || propManaged.has(line.key);
+    const name = meta ? meta[0] : line.key;
+    if (kind === 'bool') {
+      label.className = 'check';
+      label.append(input, ' ' + name);
+    } else label.append(name, input);
+    if (propManaged.has(line.key)) {
+      label.title = 'จัดการโดย Panel (RCON สำหรับ whitelist และตั้งค่า server)';
+      label.classList.add('managed');
+    }
+    if (meta) groups[meta[2]].querySelector('.grid').append(label);
+    else {
+      otherGrid.append(label);
+      others++;
+    }
+  });
+  $('propsForm').replaceChildren(...groups.filter((g) => g.querySelector('.grid').children.length), ...(others ? [other] : []));
+}
+function propsFormText() {
+  const lines = formLines.map((l) => l.raw);
+  for (const input of $('propsForm').querySelectorAll('[data-line]')) {
+    if (input.disabled) continue;
+    const line = formLines[input.dataset.line];
+    const value = input.type === 'checkbox' ? String(input.checked) : input.value;
+    if (value === line.value || (input.type === 'checkbox' && value === line.value.trim())) continue;
+    if (input.type === 'number' && (!input.checkValidity() || value === '')) throw Error(line.key + ': ต้องเป็นตัวเลข ' + input.min + '–' + input.max);
+    lines[input.dataset.line] = line.raw.slice(0, line.raw.indexOf('=') + 1) + propEscape(value) + (line.raw.endsWith('\r') ? '\r' : '');
+  }
+  return lines.join('\n');
+}
+// The form and the text view show the same file; switching carries edits across.
+function showConfigForm(form) {
+  if (formLines === null) form = false;
+  else if (form && $('propsForm').hidden) renderPropsForm($('configContent').value);
+  else if (!form && !$('propsForm').hidden) $('configContent').value = propsFormText();
+  $('propsForm').hidden = !form;
+  $('configContent').hidden = form;
+  $('configMode').hidden = formLines === null;
+  $('configMode').textContent = form ? 'แก้แบบข้อความ' : 'แก้แบบฟอร์ม';
+}
+bind('configMode', () => showConfigForm($('propsForm').hidden));
+async function readConfig() {
+  if (!$('configContent') || !val('node')) return;
   const path = nodePath() + 'config?path=' + encodeURIComponent(val('configPath'));
   const v = await api(path);
   $('configContent').value = v.content;
   configHash = v.sha256;
   loadedPath = path;
-});
+  formLines = null;
+  $('propsForm').hidden = true;
+  if (isPropsFile(val('configPath'))) {
+    renderPropsForm(v.content);
+    $('propsForm').hidden = false;
+    $('configContent').hidden = true;
+  }
+  showConfigForm(!$('propsForm').hidden);
+}
+$('configPath')?.addEventListener('change', () => $('readConfig') && run(readConfig)());
+bind('readConfig', readConfig);
 const configTarget = () => {
   const path = nodePath() + 'config?path=' + encodeURIComponent(val('configPath'));
   if (!configHash || loadedPath !== path) throw Error('อ่าน config ของ node/path นี้ก่อน');
@@ -263,12 +415,15 @@ const configTarget = () => {
 };
 bind('saveConfig', async () => {
   const target = configTarget();
+  const text = $('propsForm').hidden ? $('configContent').value : propsFormText();
   if (!await Panel.ask('บันทึก config?')) return;
-  const v = await api(target, 'PUT', $('configContent').value, {
+  const v = await api(target, 'PUT', text, {
     'Content-Type': 'text/plain',
     'If-Match': '"' + configHash + '"'
   });
   configHash = v.sha256;
+  $('configContent').value = text;
+  if (!$('propsForm').hidden) renderPropsForm(text);
 });
 bind('rollbackConfig', async () => {
   const target = configTarget();
@@ -312,24 +467,152 @@ bind('writeItem', async () => {
   );
   inventoryData = null;
 });
-bind('keys', () => api('keys'));
-bind('audit', () => api('audit?limit=100'));
-const list = (id) =>
-  val(id)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-bind('createKey', () =>
-  api('keys', 'POST', {
-    id: val('keyID'),
-    scopes: list('scopes'),
-    nodes: list('keyNodes'),
-    ...(val('expiry') ? { expires_at: val('expiry') } : {})
+// API keys: a table with revoke buttons, and a form of scope, node and RCON command choices.
+async function loadKeys() {
+  if (!$('keyRows')) return;
+  const keys = await api('keys');
+  const cell = (text) => {
+    const td = document.createElement('td');
+    td.textContent = text;
+    return td;
+  };
+  $('keyRows').replaceChildren(
+    ...keys.map((k) => {
+      const tr = document.createElement('tr'),
+        actions = document.createElement('td');
+      const expired = k.expires_at && new Date(k.expires_at) <= new Date();
+      if (k.revoked || expired) tr.className = 'muted';
+      const rcon = k.scopes.includes('rcon:execute') ? (k.rcon_commands?.length ? k.rcon_commands.join(', ') : 'ทุกคำสั่ง') : '—';
+      if (!k.revoked) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ghost danger';
+        b.textContent = 'ยกเลิก';
+        b.onclick = run(async () => {
+          if (!(await Panel.ask('ยกเลิก key ' + k.id + '? ระบบที่ใช้ key นี้จะเรียก API ไม่ได้ทันที'))) return;
+          await api('keys/' + encodeURIComponent(k.id), 'DELETE');
+          await loadKeys();
+        });
+        actions.append(b);
+      }
+      tr.append(
+        cell(k.id + (k.revoked ? ' (ยกเลิกแล้ว)' : expired ? ' (หมดอายุ)' : '')),
+        cell(k.scopes.join(', ')),
+        cell(k.nodes?.length ? k.nodes.join(', ') : 'ทุก node'),
+        cell(rcon),
+        cell(k.expires_at ? new Date(k.expires_at).toLocaleString() : 'ไม่หมดอายุ'),
+        actions
+      );
+      return tr;
+    })
+  );
+}
+bind('keys', loadKeys);
+async function loadKeyNodes() {
+  if (!$('keyNodes')) return;
+  const nodes = await Panel.api('/v1/nodes').catch(() => []);
+  $('keyNodes').replaceChildren(
+    ...nodes.map((n) => {
+      const l = document.createElement('label'),
+        box = document.createElement('input');
+      l.className = 'check';
+      box.type = 'checkbox';
+      box.value = n.id;
+      l.append(box, ' ' + n.id + (n.fleet ? ' (Fleet)' : ''));
+      return l;
+    })
+  );
+  if (!nodes.length) $('keyNodes').textContent = 'ยังไม่มี node ที่ลงทะเบียน';
+}
+const checked = (box) => [...box.querySelectorAll('input:checked')].map((i) => i.value);
+function keyFormState() {
+  const scopes = checked($('keyScopes'));
+  $('keyRCON').hidden = !scopes.includes('rcon:execute');
+  $('rconCommands').disabled = $('rconAll').checked;
+  $('keyNodes').hidden = $('keyAllNodes').checked;
+  // Administrative keys cannot be node restricted.
+  const admin = scopes.some((sc) => sc.startsWith('admin:'));
+  $('keyAllNodes').disabled = admin;
+  if (admin) {
+    $('keyAllNodes').checked = true;
+    $('keyNodes').hidden = true;
+  }
+}
+$('keyForm')?.addEventListener('change', keyFormState);
+$('keyForm')?.addEventListener(
+  'submit',
+  run(async () => {
+    const scopes = checked($('keyScopes'));
+    if (!scopes.length) throw Error('เลือกสิทธิ์อย่างน้อย 1 อย่าง');
+    const nodes = $('keyAllNodes').checked ? [] : checked($('keyNodes'));
+    if (!$('keyAllNodes').checked && !nodes.length) throw Error('เลือก node อย่างน้อย 1 ตัว หรือติ๊ก "ทุก node"');
+    const rcon = scopes.includes('rcon:execute') && !$('rconAll').checked ? val('rconCommands').toLowerCase().split(/[\s,]+/).filter(Boolean) : [];
+    if (scopes.includes('rcon:execute') && !$('rconAll').checked && !rcon.length) throw Error('ใส่คำสั่ง RCON ที่อนุญาต หรือติ๊ก "ทุกคำสั่ง"');
+    const body = { id: val('keyID'), scopes, nodes, rcon_commands: rcon };
+    if (val('expiry')) body.expires_at = new Date(val('expiry')).toISOString();
+    const created = await Panel.api('/v1/keys', 'POST', body);
+    $('newKeyID').textContent = created.id;
+    $('newKeyToken').textContent = created.token;
+    $('newKey').hidden = false;
+    $('keyForm').reset();
+    keyFormState();
+    await loadKeys();
   })
 );
-bind('revoke', async () => {
-  if (await Panel.ask('ยกเลิก key ' + val('revokeID') + '?'))
-    return api('keys/' + encodeURIComponent(val('revokeID')), 'DELETE');
+bind('copyKey', async () => {
+  await navigator.clipboard.writeText($('newKeyToken').textContent);
+  Panel.message('คัดลอก token แล้ว');
+});
+// RCON console: one command per request, the reply appended to a transcript; ↑/↓ recall history.
+const rconHistory = [];
+let rconCursor = 0;
+function rconLog(text, kind) {
+  const line = document.createElement('div');
+  line.className = 'rcon-' + kind;
+  line.textContent = text;
+  $('rconLog').append(line);
+  $('rconLog').scrollTop = $('rconLog').scrollHeight;
+}
+function rconTarget() {
+  if (!$('rconLog') || !val('node')) return;
+  $('rconCurl').textContent =
+    'curl -X POST ' + location.origin + '/v1/' + nodePath() + 'rcon \\\n  -H "Authorization: Bearer $MCM_KEY" -H "Content-Type: application/json" \\\n  -d \'{"command": "list"}\'';
+}
+async function sendRCON(command) {
+  command = command.trim();
+  if (!command) return;
+  rconHistory.push(command);
+  rconCursor = rconHistory.length;
+  rconLog('> ' + command, 'cmd');
+  try {
+    const out = await Panel.api('/v1/' + nodePath() + 'rcon', 'POST', { command });
+    if (out.job) return rconLog('VM ยังทำงานไม่เสร็จ · ลองอีกครั้ง', 'err');
+    rconLog(out.output || '(ไม่มีข้อความตอบกลับ)', 'out');
+  } catch (e) {
+    rconLog(e.message.replace(/^\d+ · /, ''), 'err');
+  }
+}
+$('rconForm')?.addEventListener(
+  'submit',
+  run(async () => {
+    const command = val('rconInput');
+    $('rconInput').value = '';
+    await sendRCON(command);
+  })
+);
+$('rconInput')?.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  e.preventDefault();
+  rconCursor = Math.max(0, Math.min(rconHistory.length, rconCursor + (e.key === 'ArrowUp' ? -1 : 1)));
+  $('rconInput').value = rconHistory[rconCursor] ?? '';
+});
+$('rconQuick')?.addEventListener('click', (e) => {
+  const cmd = e.target.closest('[data-cmd]')?.dataset.cmd;
+  if (!cmd) return;
+  if (cmd.endsWith(' ')) {
+    $('rconInput').value = cmd;
+    $('rconInput').focus();
+  } else run(() => sendRCON(cmd))();
 });
 bind('register', () =>
   api('nodes', 'POST', { id: val('nodeID'), url: val('nodeURL'), token_env: val('tokenEnv') })
@@ -343,7 +626,7 @@ run(async () => {
   if (node?.tagName === 'SELECT') {
     let nodes = await Panel.api('/v1/nodes');
     // On the status page the Fleet table already lists Fleet servers with their controls.
-    if ($('whitelistRows')) nodes = nodes.filter((n) => n.fleet);
+    if ($('whitelistRows') || $('rconLog')) nodes = nodes.filter((n) => n.fleet);
     if ($('fleetServers') && $('agentNodes')) {
       nodes = nodes.filter((n) => !n.fleet);
       $('agentNodesEmpty').hidden = nodes.length > 0;
@@ -359,5 +642,9 @@ run(async () => {
     nodeSelected();
   }
   if ($('audit')) await api('audit?limit=100');
-  if ($('keys')) await api('keys');
+  if ($('keyRows')) {
+    await loadKeys();
+    await loadKeyNodes();
+    keyFormState();
+  }
 })();

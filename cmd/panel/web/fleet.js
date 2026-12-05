@@ -525,6 +525,7 @@ function renderServers(st) {
           { text: 'หยุด', onclick: () => serverAction(sv, 'stop'), disabled: !sv.active, danger: true },
           { text: 'สถานะ service', onclick: () => serverAction(sv, 'status') },
           { text: 'ตั้งค่า server / EULA…', onclick: () => run(() => openSettings(sv))() },
+          { text: 'คอนโซล RCON…', onclick: () => location.assign('/nodes/console?node=' + encodeURIComponent(st.host.id + '-' + sv.server)) },
           { text: 'Whitelist…', onclick: () => location.assign('/nodes/whitelist?node=' + encodeURIComponent(st.host.id + '-' + sv.server)) },
           { text: 'เปลี่ยนเวอร์ชัน…', onclick: () => openMigrate(sv) },
           sv.previous && { text: 'ย้อนกลับเป็น ' + sv.previous.platform + ' ' + sv.previous.version + '…', onclick: () => rollback(sv), danger: true }
