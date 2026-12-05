@@ -38,6 +38,16 @@ func (releaseLists) RoundTrip(r *http.Request) (*http.Response, error) {
 		res.Request = r
 		return res, nil
 	}
+	// Mojang: two real accounts by name or UUID; anything else is not found.
+	if r.URL.Host == "api.mojang.com" || r.URL.Host == "sessionserver.mojang.com" {
+		known := map[string]string{"notch": `{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch"}`, "jeb_": `{"id":"853c80ef3c3749fdaa49938b674adae6","name":"jeb_"}`}
+		known["069a79f444e94726a5befca90e38aaf5"], known["853c80ef3c3749fdaa49938b674adae6"] = known["notch"], known["jeb_"]
+		who := strings.ToLower(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+		if body, ok := known[who]; ok {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	}
 	body := `{"versions":{"1.21":["1.21.11","1.21.10","1.21.11-rc3"],"26.1":["26.1.2"]}}`
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 }
@@ -91,10 +101,13 @@ var browserCloudflare = func() http.Handler {
 }()
 
 type browserRunner struct {
-	mu      sync.Mutex
-	content string
-	servers []map[string]any // what deploy has "installed"
-	ctx     context.Context
+	mu        sync.Mutex
+	content   string
+	servers   []map[string]any // what deploy has "installed"
+	props     map[string]any   // server.properties as the settings form sees it
+	eula      bool
+	whitelist []any
+	ctx       context.Context
 }
 
 // fakeAgent plays mcm-vm-agent after the mocked SSH install: it dials the Panel's agent endpoint
@@ -185,6 +198,37 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 		out = map[string]any{"server": q["server"], "platform": q["platform"], "note": "service started"}
 	case "backup":
 		out = map[string]any{"backup": "20261116T010000Z-12345678.tar.gz", "sha256": "test-checksum"}
+	case "settings":
+		if b.props == nil {
+			b.props = map[string]any{"motd": "A Minecraft Server", "max-players": 20, "difficulty": "easy", "gamemode": "survival", "pvp": true, "online-mode": true, "white-list": true, "enforce-whitelist": false, "view-distance": 10, "simulation-distance": 10, "spawn-protection": 16}
+		}
+		restart := []string{}
+		if set, ok := q["set"].(map[string]any); ok {
+			for k, v := range set {
+				if k == "eula" {
+					b.eula = v == true
+					continue
+				}
+				b.props[k] = v
+				restart = append(restart, k)
+			}
+		}
+		out = map[string]any{"eula": b.eula, "properties": b.props, "port": "25565", "rcon": true, "restart_required": restart, "applied_live": []string{}}
+	case "whitelist", "whitelist-list":
+		switch q["op"] {
+		case "add":
+			b.whitelist = append(b.whitelist, q["players"].([]any)...)
+		case "remove":
+			keep := []any{}
+			for _, p := range b.whitelist {
+				pm := p.(map[string]any)
+				if pm["uuid"] != q["players"].([]any)[0] && strings.ToLower(pm["name"].(string)) != q["players"].([]any)[0] {
+					keep = append(keep, p)
+				}
+			}
+			b.whitelist = keep
+		}
+		out = map[string]any{"players": append([]any{}, b.whitelist...), "applied": "live", "enabled": true, "enforce": true, "online_mode": true}
 	case "migrate":
 		for _, sv := range b.servers {
 			if sv["server"] != q["server"] || q["confirm"] != q["server"] {

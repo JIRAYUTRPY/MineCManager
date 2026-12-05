@@ -1264,6 +1264,14 @@ td button.ghost {
   }
 }
 
+/* Whitelist */
+.toolbar label.grow {
+  flex: 1 1 280px;
+}
+#whitelistState {
+  min-height: 1.5em;
+}
+
 /* Hosting */
 .steps {
   margin: 0.5rem 0 1rem;

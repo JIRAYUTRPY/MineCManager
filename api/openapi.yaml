@@ -1090,6 +1090,106 @@ paths:
         in: path
         required: true
         schema: *id001
+  /v1/nodes/{nodeId}/whitelist:
+    parameters:
+    - name: nodeId
+      in: path
+      required: true
+      description: Fleet node <vm>-<server> (servers installed from the Panel)
+      schema:
+        type: string
+    get:
+      summary: List the Fleet server's whitelist
+      operationId: get__v1_nodes_nodeId_whitelist
+      x-required-scope: whitelist:read (or whitelist:write)
+      description: Runs as a Fleet job through the VM agent; answers when it finishes, or 202 with the job after 60 s.
+      responses:
+        '200':
+          description: Whitelist and its switches
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Whitelist'
+        '202':
+          description: Still running; read again later
+        '403':
+          description: Missing scope or node-restricted key
+        '404':
+          description: Not a Fleet server
+        '409':
+          description: The VM agent is not connected
+    post:
+      summary: Add real Minecraft Java accounts to the whitelist
+      operationId: post__v1_nodes_nodeId_whitelist
+      x-required-scope: whitelist:write
+      description: |
+        Each name or UUID is resolved with Mojang (api.mojang.com / sessionserver.mojang.com) before
+        the VM writes whitelist.json, so only real (online-mode) accounts are added, with their
+        current name. A running server reloads its whitelist over RCON (loopback only); `applied`
+        says whether the change is live, needs one restart (RCON was just enabled) or waits for the
+        next start.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [players]
+              properties:
+                players:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: string
+                    description: Player name (3-16 of A-Z a-z 0-9 _) or UUID, with or without dashes
+            example: {"players": ["Notch", "853c80ef3c3749fdaa49938b674adae6"]}
+      responses:
+        '200':
+          description: Updated whitelist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Whitelist'
+        '202':
+          description: Still running; read again later
+        '400':
+          description: Invalid body
+        '403':
+          description: Missing scope or node-restricted key
+        '422':
+          description: A name or UUID is not a Minecraft Java account (nothing was changed)
+        '502':
+          description: The VM job failed
+  /v1/nodes/{nodeId}/whitelist/{player}:
+    delete:
+      summary: Remove a player (name or UUID) from the whitelist
+      operationId: delete__v1_nodes_nodeId_whitelist_player
+      x-required-scope: whitelist:write
+      description: With enforce-whitelist on, a removed player who is online is kicked.
+      parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: player
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Updated whitelist
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Whitelist'
+        '403':
+          description: Missing scope or node-restricted key
+        '422':
+          description: The player is not on the whitelist
   /v1/nodes/{nodeId}/paper/players/{playerUUID}/inventory/{slot}:
     put:
       summary: Replace an online player slot (0..40); amount zero clears it
@@ -1647,6 +1747,23 @@ components:
       required: true
       schema: {type: string, enum: ["1"]}
   schemas:
+    Whitelist:
+      type: object
+      properties:
+        players:
+          type: array
+          items:
+            type: object
+            properties:
+              uuid: {type: string, format: uuid}
+              name: {type: string}
+        enabled: {type: boolean, description: white-list in server.properties}
+        enforce: {type: boolean, description: enforce-whitelist (kick players who are not listed)}
+        online_mode: {type: boolean}
+        applied:
+          type: string
+          enum: [live, restart, next-start]
+          description: Only on changes. live = reloaded over RCON now
     PanelUsername:
       type: string
       minLength: 2

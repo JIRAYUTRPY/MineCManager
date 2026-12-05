@@ -95,3 +95,10 @@ After a VM is added (SSH fingerprint and credentials checked), the only thing SS
 Go tests cover authenticated vault persistence, redaction, revocation, audit failure, job restart semantics, schedule dispatch, host validation, S3 signing, DNS defaults, real SSH protocol host-key verification, input framing and initialization. Python tests exercise filesystem edits, stale writes, backup/restore checksums, server restart on failure, deployment validation and bounded command execution in temporary directories. Browser CI covers UI operations with a mocked runner and enrolls a loopback OpenSSH host from Chromium on a disposable Ubuntu 24.04 runner. The latter uses the Panel binary, a generated SSH key and the running system manager. It checks rejected credentials, fingerprint mismatch, real metrics, backup of an active fixture service, its restart, verified restore and preservation of the previous root.
 
 The Ubuntu test service runs a small process and contains a sample world file. Gameplay, DNS changes and transfers to a live R2 bucket require acceptance with the selected game build and provider account.
+
+## Server settings, whitelist and RCON
+
+- `settings` and `whitelist` jobs edit eula.txt, a fixed set of server.properties keys and whitelist.json as typed values (never free text); files stay `mcm-game`-owned and 0660.
+- Whitelist adds are resolved with Mojang on the Panel; the VM only receives verified `{uuid, name}` pairs.
+- A running server picks changes up over RCON on 127.0.0.1. RCON gets a random 43-character password, and a unit drop-in (`40-mcm-rcon.conf`, `ExecStartPre=+`) adds an iptables/ip6tables rule dropping non-loopback traffic to the RCON port before every start. The agent's config API masks `rcon.password` and keeps it when the mask is saved back.
+- `whitelist:read` / `whitelist:write` actors (sessions or node-restricted API keys) may run only `whitelist-list` / `whitelist` jobs, through `/v1/nodes/{node}/whitelist`; the worker re-checks scope and node at dispatch (`ActionGuard`).

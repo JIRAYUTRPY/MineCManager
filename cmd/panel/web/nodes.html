@@ -65,6 +65,25 @@
 </section>
 {{end}}
 
+{{define "whitelist"}}
+<section>
+<div class="vm-head"><div class="card-head"><h2>Whitelist</h2><p class="hint">เพิ่มได้เฉพาะบัญชี Minecraft Java แท้: Panel ตรวจชื่อหรือ UUID กับ Mojang ก่อนทุกครั้ง · เพิ่มหรือลบแล้วมีผลทันทีผ่าน RCON</p></div>
+<button id="whitelistReload" type="button" class="ghost">รีเฟรช</button></div>
+<div class="toolbar"><label>Server <select id="node"></select></label></div>
+<p id="whitelistState" class="cf-info"></p>
+{{if .User.Has "whitelist:write"}}<form id="whitelistForm" class="toolbar">
+<label class="grow">ชื่อผู้เล่นหรือ UUID (หลายคนคั่นด้วย , หรือเว้นวรรค) <input id="whitelistPlayers" autocomplete="off" placeholder="เช่น Notch, jeb_" required></label>
+<button id="whitelistAdd" class="primary">เพิ่ม</button></form>{{end}}
+<div class="scroll"><table><thead><tr><th>ผู้เล่น</th><th>UUID</th><th></th></tr></thead><tbody id="whitelistRows"></tbody></table></div>
+<p id="whitelistEmpty" class="empty" hidden>ยังไม่มีผู้เล่นใน whitelist</p>
+</section>
+<section>
+<div class="card-head"><h2>เพิ่มผ่าน API</h2><p class="hint">ใช้กับบอท Discord หรือหน้าสมัครของ server: สร้าง API key ที่มี scope <code>whitelist:write</code> (จำกัด node ได้) ที่หน้า API keys</p></div>
+<pre class="code" id="whitelistCurl"></pre>
+<p class="hint">ตอบเมื่อ VM ทำเสร็จ (ไม่เกิน 60 วินาที): 200 พร้อมรายการล่าสุดและ <code>applied</code> (<code>live</code> = มีผลทันที) · 422 ชื่อที่ไม่ใช่บัญชีแท้ · <code>GET</code> อ่านรายการ (<code>whitelist:read</code>) · <code>DELETE …/whitelist/&lt;ชื่อหรือ UUID&gt;</code> ลบออก</p>
+</section>
+{{end}}
+
 {{define "players"}}
 <section>
 <div class="card-head"><h2>ผู้เล่นและทรัพยากร</h2><p class="hint">ต้องติดตั้ง Paper bridge และผู้เล่นต้องออนไลน์ สถิติแสดงเฉพาะของตกในพื้นที่ที่โหลดและ inventory ผู้เล่นออนไลน์ ไม่รวมผู้เล่นออฟไลน์หรือของในหีบ</p></div>

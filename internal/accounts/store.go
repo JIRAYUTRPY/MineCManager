@@ -134,8 +134,8 @@ func (s *Store) migrate() error {
 	if _, err = tx.Exec(schema); err != nil {
 		return err
 	}
-	view := []string{"nodes:read", "plugins:read", "backups:read", "players:read", "resources:read"}
-	operator := append(slices.Clone(view), "nodes:control", "configs:read", "configs:write", "plugins:write", "backups:write", "inventory:read")
+	view := []string{"nodes:read", "plugins:read", "backups:read", "players:read", "resources:read", "whitelist:read"}
+	operator := append(slices.Clone(view), "nodes:control", "configs:read", "configs:write", "plugins:write", "backups:write", "inventory:read", "whitelist:write")
 	for name, list := range map[string][]string{"admin": s.catalog, "viewer": view, "operator": operator} {
 		slices.Sort(list)
 		raw, _ := json.Marshal(list)

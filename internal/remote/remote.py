@@ -2,7 +2,7 @@
 All actions require root/sudo and are serialized on the target VM.
 """
 import base64, fcntl, grp, hashlib, http.client, json, os, pathlib, platform, pwd, re, shutil
-import socket, stat, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request, uuid, selectors, signal
+import socket, stat, struct, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request, uuid, selectors, signal
 
 BASE = pathlib.Path('/srv/minecmanager')
 STATE = pathlib.Path('/var/lib/minecmanager')
@@ -331,6 +331,7 @@ def deploy(q):
         service='[Unit]\nDescription=MineCManager '+sid+'\nAfter=network-online.target\n[Service]\nUser=mcm-game\nGroup='+str(account.pw_gid)+'\nWorkingDirectory='+str(root)+'\nExecStart='+str(candidates[0])+' -Xms512M -Xmx'+str(ram)+'M -jar server.jar nogui\nRestart=on-failure\nTimeoutStopSec=180\nKillSignal=SIGINT\nSuccessExitStatus=0 130 143\nUMask=0027\nNoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths='+str(root)+'\nProtectHome=true\nPrivateTmp=true\n[Install]\nWantedBy=multi-user.target\n'
         log('เขียน systemd unit '+unit(sid))
         atomic(UNITS/unit(sid),service.encode(),0o644)
+        ensure_rcon(sid,root,port)
         if (AGENT_ETC/'paper.env').exists(): share_server_tree(sid,root)
         record=dict(server=sid,platform=q['platform'],version=q['version'],build=build,java=java,port=port,ram_mb=ram,path=str(root),sha256=hashlib.sha256((root/'server.jar').read_bytes()).hexdigest())
         atomic(STATE/'servers'/(sid+'.json'),json.dumps(record).encode())
@@ -556,6 +557,236 @@ def migrate_rollback(sid, m, root, q):
     ready=start_after(sid,was_active or q.get('start') is True)
     return record|{'rolled_back':prev['backup'],'migrated_root':result['previous_root'],'ready':ready}
 
+# server.properties keys the settings form may change, with their type: bool, int range or choices.
+# Port, RCON and server-ip stay managed by the Panel.
+PROPERTIES={
+    'motd':str,'max-players':(1,1000),'difficulty':('peaceful','easy','normal','hard'),
+    'gamemode':('survival','creative','adventure','spectator'),'force-gamemode':bool,'hardcore':bool,
+    'pvp':bool,'online-mode':bool,'white-list':bool,'enforce-whitelist':bool,'allow-flight':bool,
+    'allow-nether':bool,'enable-command-block':bool,'spawn-protection':(0,1000),
+    'view-distance':(2,32),'simulation-distance':(2,32),'level-seed':str,
+}
+PLAYER_NAME=re.compile(r'[A-Za-z0-9_]{3,16}')
+PLAYER_UUID=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+def prop_unescape(v):
+    out=[];i=0
+    while i<len(v):
+        c=v[i]
+        if c=='\\' and i+1<len(v):
+            n=v[i+1]
+            if n=='u' and re.fullmatch(r'[0-9a-fA-F]{4}',v[i+2:i+6]):out.append(chr(int(v[i+2:i+6],16)));i+=6;continue
+            out.append({'n':'\n','t':'\t','r':'\r','f':'\f'}.get(n,n));i+=2;continue
+        out.append(c);i+=1
+    return ''.join(out)
+
+def prop_escape(v):
+    """Java properties are ISO-8859-1: escape separators and write anything else as \\uXXXX."""
+    out=[]
+    for c in v:
+        if c in '\\=:#!':out.append('\\'+c)
+        elif ord(c)<32 or ord(c)>126:out.append('\\u%04x'%ord(c))
+        else:out.append(c)
+    return ''.join(out)
+
+def read_properties(root):
+    path=root/'server.properties';props={}
+    if path.exists():
+        for line in path.read_text(encoding='latin-1').splitlines():
+            if not line.strip() or line.lstrip()[0] in '#!' or '=' not in line:continue
+            k,v=line.split('=',1);props[k.strip()]=prop_unescape(v)
+    return props
+
+def write_properties(root, changes):
+    """Rewrite only the changed keys in place (comments and order stay), then append new ones."""
+    path=root/'server.properties';lines=path.read_text(encoding='latin-1').splitlines() if path.exists() else []
+    left=dict(changes)
+    for i,line in enumerate(lines):
+        if '=' in line and not line.lstrip().startswith(('#','!')):
+            k=line.split('=',1)[0].strip()
+            if k in left:lines[i]=k+'='+prop_escape(str(left.pop(k)))
+    lines+=[k+'='+prop_escape(str(v)) for k,v in left.items()]
+    game_file(path,('\n'.join(lines)+'\n').encode('latin-1'))
+
+def game_file(path, data):
+    """Write a file the server reads and rewrites: owned by mcm-game, never world-readable."""
+    atomic(path,data,0o660)
+    try:
+        game=pwd.getpwnam('mcm-game');os.chown(path,game.pw_uid,game.pw_gid)
+    except KeyError:pass
+
+def server_root(sid):
+    root=BASE/ident(sid)
+    if not (STATE/'servers'/(sid+'.json')).exists() or not root.is_dir():raise ValueError('unknown server '+sid+' on this VM')
+    return root
+
+def settings_value(key, value):
+    kind=PROPERTIES[key]
+    if kind is bool:
+        if not isinstance(value,bool):raise ValueError(key+' must be true or false')
+        return 'true' if value else 'false'
+    if kind is str:
+        if not isinstance(value,str) or len(value)>(200 if key=='motd' else 64) or any(ord(c)<32 for c in value):raise ValueError(key+': text up to '+('200' if key=='motd' else '64')+' characters, one line')
+        return value
+    if isinstance(kind[0],int):
+        if not isinstance(value,int) or isinstance(value,bool) or not kind[0]<=value<=kind[1]:raise ValueError(key+' must be '+str(kind[0])+'-'+str(kind[1]))
+        return str(value)
+    if value not in kind:raise ValueError(key+' must be one of '+', '.join(kind))
+    return value
+
+def public_settings(root):
+    props=read_properties(root)
+    eula=(root/'eula.txt').exists() and re.search(r'(?m)^\s*eula\s*=\s*true\s*$',(root/'eula.txt').read_text(errors='replace')) is not None
+    out={}
+    for k,kind in PROPERTIES.items():
+        if k not in props:continue
+        v=props[k]
+        if kind is bool:out[k]=v.strip().lower()=='true'
+        elif kind is not str and isinstance(kind[0],int):
+            try:out[k]=int(v)
+            except ValueError:out[k]=v
+        else:out[k]=v
+    return {'eula':eula,'properties':out,'port':props.get('server-port'),'rcon':rcon_config(props) is not None}
+
+def settings(q):
+    """Read or change eula.txt and the allowed server.properties keys (no free-form text)."""
+    sid=ident(q['server']);root=server_root(sid);change=q.get('set')
+    if change is None:return public_settings(root)
+    if not isinstance(change,dict) or not change:raise ValueError('nothing to change')
+    before=public_settings(root)
+    if 'eula' in change:
+        if not isinstance(change['eula'],bool):raise ValueError('eula must be true or false')
+        if change['eula']!=before['eula']:
+            log('ยอมรับ Minecraft EULA' if change['eula'] else 'ยกเลิกการยอมรับ EULA · server จะไม่เริ่มจนกว่าจะยอมรับอีกครั้ง')
+            game_file(root/'eula.txt',('# Accepted through MineCManager on '+time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())+'\neula='+('true' if change['eula'] else 'false')+'\n').encode())
+    props={}
+    for k,v in change.items():
+        if k=='eula':continue
+        if k not in PROPERTIES:raise ValueError(k+' cannot be changed here')
+        props[k]=settings_value(k,v)
+    if props:
+        log('แก้ server.properties: '+', '.join(sorted(props)))
+        write_properties(root,props)
+    ensure_rcon(sid,root,int(read_properties(root).get('server-port') or metadata(sid)['port']))
+    applied=[]
+    # The whitelist switch has a console command, so a running server picks it up right away.
+    if 'white-list' in props and active(sid):
+        if rcon_command(sid,'whitelist '+('on' if props['white-list']=='true' else 'off')) is not None:applied.append('white-list')
+    after=public_settings(root)
+    restart=sorted(k for k in props if k not in applied and before['properties'].get(k)!=after['properties'].get(k))
+    if restart and active(sid):log('ค่าต่อไปนี้จะมีผลหลัง restart: '+', '.join(restart))
+    return after|{'restart_required':restart if active(sid) else [],'applied_live':applied}
+
+def rcon_config(props):
+    if props.get('enable-rcon','').lower()!='true':return None
+    try:port=int(props.get('rcon.port',''))
+    except ValueError:return None
+    password=props.get('rcon.password','')
+    return (port,password) if len(password)>=32 and 1<=port<=65535 else None
+
+def free_port(prefer):
+    for port in [prefer,*range(40000,60000,7)]:
+        if not 1024<=port<=65535:continue
+        try:
+            with socket.socket() as sock:sock.bind(('0.0.0.0',port))
+            return port
+        except OSError:continue
+    raise ValueError('no free port for RCON')
+
+def ensure_rcon(sid, root, game_port):
+    """Enable RCON for the Panel: a random 43-character password and a port that a firewall rule
+    (re-added before every start) closes to everything but loopback. Returns True if it changed."""
+    props=read_properties(root);current=rcon_config(props)
+    port=current[0] if current else free_port(game_port+10000 if game_port+10000<=65535 else game_port-10000)
+    rule='-p tcp --dport '+str(port)+' ! -i lo -j DROP'
+    # '+' runs as root outside the sandbox, '-' keeps the server starting where iptables is missing.
+    script=' ; '.join(t+' -C INPUT '+rule+' 2>/dev/null || '+t+' -I INPUT '+rule for t in ('iptables','ip6tables'))
+    drop=UNITS/(unit(sid)+'.d');drop.mkdir(mode=0o755,exist_ok=True)
+    conf=('[Service]\nExecStartPre=+-/bin/sh -c \''+script+'\'\n').encode()
+    changed_unit=not (drop/'40-mcm-rcon.conf').exists() or (drop/'40-mcm-rcon.conf').read_bytes()!=conf
+    if changed_unit:atomic(drop/'40-mcm-rcon.conf',conf,0o644);run('systemctl','daemon-reload')
+    if current:return False
+    log('เปิด RCON ให้ Panel ที่พอร์ต '+str(port)+' (ปิดจากภายนอกด้วย firewall · รหัสผ่านสุ่ม)')
+    write_properties(root,{'enable-rcon':'true','rcon.port':port,'rcon.password':base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('='),'broadcast-rcon-to-ops':'false'})
+    # The rule is also added now, so the port is closed even before the next restart.
+    for t in ('iptables','ip6tables'):
+        if shutil.which(t):
+            try:run('/bin/sh','-c',t+' -C INPUT '+rule+' 2>/dev/null || '+t+' -I INPUT '+rule,timeout=30)
+            except ValueError:log(t+' ใช้ไม่ได้ · ปิดพอร์ต '+str(port)+' ใน firewall ของ cloud เอง')
+    return True
+
+def rcon_packet(rid, kind, body):
+    data=body.encode()+b'\x00\x00'
+    return struct.pack('<iii',len(data)+8,rid,kind)+data
+
+def rcon_read(sock):
+    def exact(n):
+        buf=b''
+        while len(buf)<n:
+            chunk=sock.recv(n-len(buf))
+            if not chunk:raise OSError('RCON closed')
+            buf+=chunk
+        return buf
+    length,=struct.unpack('<i',exact(4))
+    if not 10<=length<=4110:raise OSError('bad RCON packet')
+    rid,kind=struct.unpack('<ii',exact(8))
+    return rid,exact(length-8)[:-2].decode(errors='replace')
+
+def rcon_command(sid, command):
+    """Run one console command over RCON on 127.0.0.1. None when RCON is off or unreachable."""
+    cfg=rcon_config(read_properties(BASE/sid))
+    if not cfg:return None
+    try:
+        with socket.create_connection(('127.0.0.1',cfg[0]),timeout=5) as sock:
+            sock.sendall(rcon_packet(1,3,cfg[1]))
+            rid,_=rcon_read(sock)
+            if rid==-1:log('RCON ปฏิเสธรหัสผ่าน · restart server เพื่อโหลดค่าใหม่');return None
+            sock.sendall(rcon_packet(2,2,command))
+            _,text=rcon_read(sock)
+            log('console: '+command+(' → '+text if text else ''))
+            return text
+    except OSError:
+        log('ต่อ RCON ไม่ได้ (server ยังไม่ได้ restart หลังเปิด RCON?)');return None
+
+def read_whitelist(root):
+    path=root/'whitelist.json'
+    if not path.exists():return []
+    try:data=json.loads(path.read_text())
+    except ValueError:raise ValueError('whitelist.json is not valid JSON; fix it in the file editor first')
+    return [{'uuid':str(p.get('uuid','')).lower(),'name':str(p.get('name',''))} for p in data if isinstance(p,dict)]
+
+def whitelist(q):
+    """List, add or remove whitelist entries. The Panel resolves names to Mojang UUIDs before an add,
+    so entries are always real (online-mode) accounts. A running server reloads over RCON."""
+    sid=ident(q['server']);root=server_root(sid);op=q.get('op','list')
+    if op not in ('list','add','remove'):raise ValueError('op must be list, add or remove')
+    players=read_whitelist(root);props=read_properties(root)
+    state={'enabled':props.get('white-list','false').lower()=='true','enforce':props.get('enforce-whitelist','false').lower()=='true','online_mode':props.get('online-mode','true').lower()=='true'}
+    if op=='list':return {'players':players}|state
+    given=q.get('players')
+    if not isinstance(given,list) or not 1<=len(given)<=100:raise ValueError('1-100 players required')
+    if op=='add':
+        for p in given:
+            if not isinstance(p,dict) or not PLAYER_UUID.fullmatch(str(p.get('uuid',''))) or not PLAYER_NAME.fullmatch(str(p.get('name',''))):raise ValueError('add needs verified {uuid, name} players')
+        for p in given:
+            players=[x for x in players if x['uuid']!=p['uuid']]+[{'uuid':p['uuid'],'name':p['name']}]
+        log('เพิ่ม whitelist: '+', '.join(p['name'] for p in given))
+    else:
+        keys={str(p).lower() for p in given}
+        gone=[x for x in players if x['uuid'] in keys or x['name'].lower() in keys]
+        if not gone:raise ValueError('these players are not on the whitelist')
+        players=[x for x in players if x not in gone]
+        log('ลบออกจาก whitelist: '+', '.join(x['name'] for x in gone))
+    game_file(root/'whitelist.json',(json.dumps(players,indent=2)+'\n').encode())
+    applied='next-start'
+    if active(sid):
+        applied='live' if rcon_command(sid,'whitelist reload') is not None else 'restart'
+    if ensure_rcon(sid,root,int(props.get('server-port') or metadata(sid)['port'])) and active(sid):applied='restart'
+    if applied=='restart':log('restart server 1 ครั้งเพื่อให้ Panel ส่ง whitelist ได้ทันทีในครั้งต่อไป')
+    if op=='remove' and applied=='live' and state['enforce']:
+        for x in gone:rcon_command(sid,'kick '+x['name']+' Removed from the whitelist')
+    return {'players':players,'applied':applied}|state
+
 def main(q):
     if os.geteuid()!=0: raise ValueError('root or sudo access required')
     log('โปรแกรมควบคุมทำงานบน '+socket.gethostname()+' · action '+str(q.get('action')))
@@ -579,6 +810,8 @@ def main(q):
         if action=='backups':
             sid=ident(q['server']);return {'backups':[{'name':p.name,'bytes':p.stat().st_size} for p in (STATE/'backups'/sid).glob('*.tar.gz')]}
         if action=='service':return service_action(q)
+        if action=='settings':return settings(q)
+        if action in ('whitelist','whitelist-list'):return whitelist(q|({'op':'list'} if action=='whitelist-list' else {}))
         if action=='command':
             command=q.get('command','')
             if not command or len(command)>8192 or q.get('confirm')!='ROOT':raise ValueError('explicit ROOT confirmation required')

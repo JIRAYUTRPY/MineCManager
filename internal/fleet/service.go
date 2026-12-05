@@ -19,15 +19,21 @@ import (
 
 // Guard is called again at job dispatch, so revoked credentials cannot run queued jobs.
 type Guard func(actor string) bool
+
+// ActionGuard lets actors without admin:fleet run a limited action (WhitelistActions) on one node.
+type ActionGuard func(actor, action, node string) bool
 type Audit func(actor, host, action, phase string, status int) error
 type Service struct {
-	Store    *Store
-	Runner   Runner
-	Guard    Guard
-	Audit    Audit
-	Client   *http.Client
-	logs     logBook
-	versions versionCache
+	Store  *Store
+	Runner Runner
+	Guard  Guard
+	// ActionGuard is checked at dispatch for WhitelistActions when Guard refuses.
+	ActionGuard ActionGuard
+	profiles    profileCache
+	Audit       Audit
+	Client      *http.Client
+	logs        logBook
+	versions    versionCache
 	// OnAgent registers a Fleet node <host>-<server> with the Panel when its VM agent reports it.
 	OnAgent func(node, url string) error
 	// RequireAgent routes every job except vm-agent-install (and Cloudflare) through the VM's
@@ -52,7 +58,7 @@ type Service struct {
 var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true, "settings": true, "whitelist": true, "whitelist-list": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -242,37 +248,11 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 			http.Error(w, "invalid action", 400)
 			return
 		}
-		if cloudActions[q.Action] {
-			q.Host = ""
-		} else {
-			if _, ok := s.Store.data.Hosts[q.Host]; !ok {
-				http.Error(w, "unknown host", 400)
-				return
-			}
-		}
-		pending := 0
-		for _, j := range s.Store.data.Jobs {
-			if j.Status == "queued" || j.Status == "running" {
-				pending++
-			}
-		}
-		if pending >= 100 {
-			http.Error(w, "job queue full", 429)
+		j, code, err := s.queueLocked(actor, q.Host, q.Action, q.Input)
+		if err != nil {
+			http.Error(w, err.Error(), code)
 			return
 		}
-		if q.Input == nil {
-			q.Input = map[string]any{}
-		}
-		if s.RequireAgent && !cloudActions[q.Action] && q.Action != "vm-agent-install" && s.hub.get(q.Host) == nil {
-			http.Error(w, "install the VM agent first (or wait for it to reconnect): every operation after adding a VM runs through its agent", 409)
-			return
-		}
-		delete(q.Input, "upload_url")
-		delete(q.Input, "r2_key")
-		delete(q.Input, "download_url")
-		q.Input["action"] = q.Action
-		j := Job{ID: newID(), Host: q.Host, Action: q.Action, Input: q.Input, Status: "queued", Actor: actor, Created: time.Now().UTC()}
-		s.Store.data.Jobs = append(s.Store.data.Jobs, j)
 		result = publicJob(j)
 		go s.hub.notify()
 		mutate = true
@@ -313,6 +293,44 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		return
 	}
 	reply(w, status, result)
+}
+
+// queueLocked validates and appends a job; the caller holds Store.mu and saves the store.
+func (s *Service) queueLocked(actor, host, action string, input map[string]any) (Job, int, error) {
+	if cloudActions[action] {
+		host = ""
+	} else if _, ok := s.Store.data.Hosts[host]; !ok {
+		return Job{}, 400, errors.New("unknown host")
+	}
+	pending := 0
+	for _, j := range s.Store.data.Jobs {
+		if j.Status == "queued" || j.Status == "running" {
+			pending++
+		}
+	}
+	if pending >= 100 {
+		return Job{}, 429, errors.New("job queue full")
+	}
+	if input == nil {
+		input = map[string]any{}
+	}
+	if s.RequireAgent && !cloudActions[action] && action != "vm-agent-install" && s.hub.get(host) == nil {
+		return Job{}, 409, errors.New("install the VM agent first (or wait for it to reconnect): every operation after adding a VM runs through its agent")
+	}
+	delete(input, "upload_url")
+	delete(input, "r2_key")
+	delete(input, "download_url")
+	input["action"] = action
+	j := Job{ID: newID(), Host: host, Action: action, Input: input, Status: "queued", Actor: actor, Created: time.Now().UTC()}
+	s.Store.data.Jobs = append(s.Store.data.Jobs, j)
+	return j, 202, nil
+}
+func (s *Service) allowed(j Job) bool {
+	if s.Guard(j.Actor) {
+		return true
+	}
+	server, _ := j.Input["server"].(string)
+	return WhitelistActions[j.Action] && s.ActionGuard != nil && idPattern.MatchString(server) && s.ActionGuard(j.Actor, j.Action, agentNode(j.Host, server))
 }
 func (s *Service) Run(ctx context.Context) {
 	s.ensureTunnels()
@@ -388,8 +406,8 @@ func (s *Service) tick(ctx context.Context) {
 	s.logAdd(j.ID, "เริ่มงาน "+j.Action+" บน "+firstNonEmpty(j.Host, "Panel")+" โดย "+j.Actor)
 	var result json.RawMessage
 	var e error
-	if !s.Guard(j.Actor) {
-		e = errors.New("job creator no longer has admin:fleet permission")
+	if !s.allowed(j) {
+		e = errors.New("job creator no longer has permission for this job (admin:fleet, or whitelist scopes on this node)")
 	} else {
 		e = s.Audit(j.Actor, j.Host, "job:"+j.ID+":"+j.Action, "intent", 0)
 	}
@@ -429,6 +447,14 @@ func (s *Service) tick(ctx context.Context) {
 			// The game domain is the Panel's business; the VM never sees it.
 			delete(input, "dns_zone")
 			delete(input, "dns_name")
+			// Whitelist adds take only accounts Mojang knows; the VM gets verified {uuid, name}.
+			if j.Action == "whitelist" && input["op"] == "add" {
+				var players []Player
+				if players, e = s.resolvePlayers(jobCtx, input["players"]); e != nil {
+					break
+				}
+				input["players"] = players
+			}
 			if j.Action == "backup" && input["r2"] == true {
 				server, _ := input["server"].(string)
 				if !idPattern.MatchString(server) {

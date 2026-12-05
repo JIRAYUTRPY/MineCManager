@@ -14,6 +14,7 @@ Open the Panel through a loopback SSH tunnel or HTTPS reverse proxy. On the firs
 | configs:read / configs:write | Config content/history / edit and rollback |
 | backups:read / backups:write / backups:restore | Discovery/list / create / verified restore |
 | players:read / inventory:read / inventory:write / resources:read | Paper online players / inventory inspection / guarded slot replacement / live aggregates |
+| whitelist:read / whitelist:write | Fleet servers' whitelist (`/v1/nodes/{node}/whitelist`): read, add real Minecraft accounts (Mojang-verified) and remove; respects node restrictions |
 | admin:fleet | Fleet VM and cloud administration |
 | users:manage | Human account and role administration in the browser |
 | admin:keys | List key metadata, issue, revoke |

@@ -204,3 +204,19 @@ func TestHumanAccountLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestWhitelistGuardHonoursScopeAndNodes(t *testing.T) {
+	s := &server{cfg: config{Keys: []keyConfig{
+		{ID: "bot", Scopes: []string{"whitelist:write"}, Nodes: []string{"game-survival"}},
+		{ID: "reader", Scopes: []string{"whitelist:read"}},
+		{ID: "other", Scopes: []string{"nodes:read"}},
+	}}}
+	for _, c := range []struct {
+		actor, action, node string
+		want                bool
+	}{{"bot", "whitelist", "game-survival", true}, {"bot", "whitelist", "game-creative", false}, {"reader", "whitelist-list", "game-creative", true}, {"reader", "whitelist", "game-creative", false}, {"other", "whitelist-list", "game-survival", false}} {
+		if got := s.fleetActionGuard(c.actor, c.action, c.node); got != c.want {
+			t.Errorf("%+v: got %v", c, got)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -144,6 +145,37 @@ func replaceFile(root *os.Root, path string, b []byte) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// The RCON password in server.properties belongs to the Panel's whitelist and settings jobs: the
+// config editor shows a mask, and saving the mask keeps the current password.
+const secretMask = "********"
+
+var rconPassword = regexp.MustCompile(`(?m)^([ \t]*rcon\.password[ \t]*=)(.*?)(\r?)$`)
+
+func maskSecrets(path string, b []byte) []byte {
+	if path != "server.properties" {
+		return b
+	}
+	return rconPassword.ReplaceAllFunc(b, func(line []byte) []byte {
+		m := rconPassword.FindSubmatch(line)
+		if len(m[2]) == 0 {
+			return line
+		}
+		return append(append(append([]byte{}, m[1]...), secretMask...), m[3]...)
+	})
+}
+func restoreSecrets(path string, current, b []byte) []byte {
+	m := rconPassword.FindSubmatch(current)
+	if path != "server.properties" || m == nil {
+		return b
+	}
+	return rconPassword.ReplaceAllFunc(b, func(line []byte) []byte {
+		if string(rconPassword.FindSubmatch(line)[2]) != secretMask {
+			return line
+		}
+		return append(append(append([]byte{}, m[1]...), m[2]...), rconPassword.FindSubmatch(line)[3]...)
+	})
+}
 func (a agent) configFile(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if !configPath(path) {
@@ -171,7 +203,7 @@ func (a agent) configFile(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "history unavailable", 503)
 			return
 		}
-		jsonReply(w, 200, map[string]any{"path": path, "content": string(current), "sha256": hash, "versions": versions})
+		jsonReply(w, 200, map[string]any{"path": path, "content": string(maskSecrets(path, current)), "sha256": hash, "versions": versions})
 		return
 	}
 	if r.Method != "PUT" && r.Method != "POST" {
@@ -201,6 +233,9 @@ func (a agent) configFile(w http.ResponseWriter, r *http.Request) {
 	if err != nil || len(b) > maxConfigBytes {
 		http.Error(w, "invalid config or version", 400)
 		return
+	}
+	if r.Method == "PUT" {
+		b = restoreSecrets(path, current, b)
 	}
 	if err = validateConfig(path, b); err != nil {
 		http.Error(w, "invalid config syntax: "+err.Error(), 400)

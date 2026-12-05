@@ -138,6 +138,45 @@ const { chromium } = require('playwright');
     await rowMenu.locator('summary').click();
     if (await rowMenu.locator('button', { hasText: 'ย้อนกลับ' }).count()) throw Error('Rollback offered after rolling back');
     await page.keyboard.press('Escape');
+    // Server settings: a form over eula.txt and server.properties, not a text file.
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'ตั้งค่า server' }).click();
+    await page.waitForFunction(() => document.querySelector('#settingsDialog[open] #set-motd')?.value === 'A Minecraft Server');
+    if (await page.locator('#set-eula').isChecked()) throw Error('EULA shown as accepted');
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/settings.png' });
+    await page.locator('#set-eula').check();
+    await page.locator('#set-max-players').fill('30');
+    await page.locator('#set-pvp').uncheck();
+    await page.locator('#saveSettings').click();
+    await page.waitForFunction(() => document.querySelector('#message')?.textContent.includes('max-players'));
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'ตั้งค่า server' }).click();
+    await page.waitForFunction(() => document.querySelector('#settingsDialog[open] #set-max-players')?.value === '30');
+    if (!(await page.locator('#set-eula').isChecked()) || (await page.locator('#set-pvp').isChecked())) throw Error('Settings not saved');
+    await page.locator('#settingsDialog button[value=cancel]').click();
+    // Whitelist: real accounts only (checked with Mojang), from the row menu.
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'Whitelist' }).click();
+    await page.waitForURL(/\/nodes\/whitelist\?node=game-survival/);
+    await page.waitForFunction(() => document.querySelector('#whitelistState')?.textContent.includes('whitelist เปิดอยู่'));
+    await page.locator('#whitelistPlayers').fill('Notch, 853c80ef3c3749fdaa49938b674adae6');
+    await page.locator('#whitelistAdd').click();
+    await page.waitForFunction(() => document.querySelector('#whitelistRows')?.textContent.includes('069a79f4-44e9-4726-a5be-fca90e38aaf5'));
+    if (!(await page.locator('#whitelistRows').textContent()).includes('jeb_')) throw Error('UUID not resolved to its name');
+    await page.locator('#whitelistPlayers').fill('NotARealPlayer1');
+    await page.locator('#whitelistAdd').click();
+    await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.includes('no Minecraft Java account'));
+    await page.locator('#modal [value="ok"]').click();
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/whitelist.png', fullPage: true });
+    // (the harness confirms every confirm dialog itself)
+    await page.locator('#whitelistRows tr', { hasText: 'Notch' }).locator('button', { hasText: 'ลบ' }).click();
+    await page.waitForFunction(() => !document.querySelector('#whitelistRows').textContent.includes('Notch'));
+    // The open API: the bootstrap key has no whitelist scope; a session with it adds by name.
+    const denied = await page.request.post(base + '/v1/nodes/game-survival/whitelist', { data: { players: ['Notch'] }, headers: { Authorization: 'Bearer ' + process.env.MCM_UI_KEY } });
+    if (denied.status() !== 403) throw Error('Whitelist API without scope returned ' + denied.status());
+    const added = await page.request.post(base + '/v1/nodes/game-survival/whitelist', { data: { players: ['Notch'] }, headers: { 'X-MCM-Request': '1' } });
+    const addedBody = await added.json();
+    if (added.status() !== 200 || addedBody.applied !== 'live' || !addedBody.players.some((p) => p.name === 'Notch')) throw Error('Whitelist API: ' + JSON.stringify(addedBody));
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
@@ -209,7 +248,7 @@ const { chromium } = require('playwright');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
     // Every main page fits each width without sideways scrolling. MCM_SHOTS=<dir> also saves
     // a screenshot per page and width for design review.
-    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
+    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['whitelist', '/nodes/whitelist?node=game-survival'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
     const widths = process.env.MCM_SHOTS ? [1920, 1280, 1024, 768, 390] : [1280, 768, 390];
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
