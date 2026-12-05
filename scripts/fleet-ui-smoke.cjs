@@ -100,26 +100,39 @@ const { chromium } = require('playwright');
     if (!(await page.locator('#serversEmpty').isVisible())) throw Error('Empty server list not explained');
     await page.locator('#deploy').click();
     await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('จบงาน: succeeded'));
-    // The installed server appears in the list and the controls point at it.
+    // The installed server appears in the list with its row actions.
     await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
-    if ((await page.locator('#service').inputValue()) !== 'mcm-survival.service') throw Error('Installed server not selected');
     if (!(await page.locator('#deploy').isEnabled())) throw Error('Actions stayed locked with a live agent');
-    // Live log streams the server journal through the agent.
+    // Live log opens the log modal and streams the server journal through the agent; closing stops it.
     await page.locator('#serverRows button', { hasText: 'Live log' }).click();
-    await page.waitForFunction(() => document.querySelector('#jobConsole pre')?.textContent.includes('Done (1.0s)'));
-    // Migrate: only the current release and newer are offered; the typed server ID confirms it.
-    await page.waitForFunction(() => document.querySelector('#migrateFrom')?.textContent.includes('survival ใช้ paper 1.21.11'));
+    await page.waitForFunction(() => document.querySelector('#logModal[open] pre')?.textContent.includes('Done (1.0s)'));
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/log-modal.png' });
+    await page.locator('#logModal [data-close]').click();
+    if (await page.locator('#logModal').evaluate((d) => d.open)) throw Error('Log modal stayed open');
+    // The row menu: start is disabled on a running server; Esc and outside clicks close it.
+    const rowMenu = page.locator('#serverRows details.menu');
+    await rowMenu.locator('summary').click();
+    if (await rowMenu.locator('button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
+    await page.keyboard.press('Escape');
+    if (await rowMenu.evaluate((d) => d.open)) throw Error('Row menu stayed open after Esc');
+    // Migrate (from the row menu): only the current release and newer; the typed server ID confirms it.
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'เปลี่ยนเวอร์ชัน' }).click();
+    await page.waitForFunction(() => document.querySelector('#migrateDialog[open] #migrateFrom')?.textContent.includes('survival ใช้ paper 1.21.11'));
     await page.waitForFunction(() => [...document.querySelectorAll('#migrateVersion option')].map((o) => o.value).join() === '26.1.2,1.21.11');
     await page.selectOption('#migrateVersion', '26.1.2');
     await page.locator('#migrate').click();
     await page.locator('#modal[open] input').fill('survival');
     await page.locator('#modal[open] [value="ok"]').click();
-    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 26.1.2'));
-    await page.waitForFunction(() => document.querySelector('#migrateRollback:not([hidden])')?.textContent.includes('paper 1.21.11'));
-    await page.locator('#migrateRollback').click();
+    await page.waitForFunction(() => document.querySelector('#serverRows td:nth-child(2)')?.textContent === 'paper 26.1.2');
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'ย้อนกลับเป็น paper 1.21.11' }).click();
     await page.locator('#modal[open] input').fill('survival');
     await page.locator('#modal[open] [value="ok"]').click();
-    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11') && document.querySelector('#migrateRollback').hidden);
+    await page.waitForFunction(() => document.querySelector('#serverRows td:nth-child(2)')?.textContent === 'paper 1.21.11');
+    await rowMenu.locator('summary').click();
+    if (await rowMenu.locator('button', { hasText: 'ย้อนกลับ' }).count()) throw Error('Rollback offered after rolling back');
+    await page.keyboard.press('Escape');
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
@@ -137,11 +150,16 @@ const { chromium } = require('playwright');
     if (await page.locator('#fleetServerRows button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
     // Fleet servers are not repeated in the Agent nodes section below the Fleet table.
     await page.waitForFunction(() => !document.querySelector('#agentNodesEmpty').hidden && document.querySelector('#agentNodeControls').hidden);
-    await page.locator('#fleetServerRows button', { hasText: 'Logs' }).click();
+    await page.locator('#fleetServerRows details.menu summary').click();
+    await page.locator('#fleetServerRows button', { hasText: 'สถานะ service' }).click();
     await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('ok'));
     await page.goto(base + '/fleet/jobs');
     await page.waitForFunction(() => document.querySelector('#jobRows').textContent.includes('deploy'));
     await page.waitForFunction(() => document.querySelector('#jobRows [data-status="succeeded"]'));
+    // A past job's log opens in the log modal.
+    await page.locator('#jobRows button', { hasText: 'ดู log' }).first().click();
+    await page.waitForFunction(() => document.querySelector('#logModal[open] pre')?.textContent.includes('จบงาน'));
+    await page.keyboard.press('Escape');
     await page.goto(base + '/fleet/files');
     await page.locator('#host').selectOption('game');
     await page.locator('#path').fill('/srv/minecmanager/survival/server.properties');
@@ -184,24 +202,28 @@ const { chromium } = require('playwright');
     if ((await page.locator('#jobStatus').inputValue()) !== 'succeeded')
       throw Error('Job status filter lost');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
-    // Optional design review: MCM_SHOTS=<dir> saves the main pages at desktop width.
-    if (process.env.MCM_SHOTS) {
-      for (const [name, path] of [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']]) {
+    // Every main page fits each width without sideways scrolling. MCM_SHOTS=<dir> also saves
+    // a screenshot per page and width for design review.
+    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
+    const widths = process.env.MCM_SHOTS ? [1920, 1280, 1024, 768, 390] : [1280, 768, 390];
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
+      for (const [name, path] of pages) {
         await page.goto(base + path);
         await page.waitForLoadState('load');
-        await page.waitForTimeout(800); // live streams never go idle; let the first events render
+        await page.waitForTimeout(process.env.MCM_SHOTS ? 800 : 300); // live streams never go idle
         if (name === 'hosts') await page.locator('#hosts > details > summary').click();
-        await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '.png', fullPage: true });
+        const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        if (over > 0) throw Error(name + ' overflows ' + width + 'px by ' + over + 'px');
+        if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '-' + width + '.png', fullPage: true });
       }
     }
+    // Phone layout: navigation hides behind the menu button.
     await page.setViewportSize({ width: 390, height: 844 });
-    if (process.env.MCM_SHOTS) {
-      await page.goto(base + '/fleet/minecraft');
-      await page.waitForTimeout(800);
-      await page.screenshot({ path: process.env.MCM_SHOTS + '/mobile-minecraft.png', fullPage: true });
-    }
-    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
-      throw Error('Mobile overflow');
+    await page.goto(base + '/fleet/minecraft');
+    if (await page.locator('#sideNav').isVisible()) throw Error('Phone navigation not collapsed');
+    await page.locator('#navToggle').click();
+    if (!(await page.locator('#sideNav a[href="/fleet/jobs"]').isVisible())) throw Error('Phone navigation does not open');
     await page.screenshot({ path: '/tmp/mcm-fleet-mobile.png', fullPage: true });
     await logout(page, base);
     if (errors.length) throw Error(errors.join('\n'));

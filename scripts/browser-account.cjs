@@ -14,6 +14,8 @@ async function authenticate(page, base, account = owner, bootstrapKey) {
 }
 
 async function logout(page, base) {
+  // On a phone the account controls sit behind the menu button.
+  if (!(await page.locator('#logout').isVisible()) && (await page.locator('#navToggle').isVisible())) await page.locator('#navToggle').click();
   await Promise.all([page.waitForURL(base + '/login'), page.locator('#logout').click()]);
 }
 
