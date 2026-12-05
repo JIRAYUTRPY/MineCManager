@@ -64,7 +64,7 @@ function card(st) {
   } else if (!a.connected) c.append(el('p', 'vm-error', 'Agent ออฟไลน์ · แสดงข้อมูลล่าสุดที่มี'));
   else if (st.state === 'offline' && st.error) c.append(el('p', 'vm-error', st.error));
   const notes = [];
-  if (a?.connected) notes.push('สดจาก agent ' + (a.version || ''));
+  if (a?.connected) notes.push('สดจาก agent ' + (a.version || '') + Panel.agentBehind(a.version));
   else if (st.checked) notes.push('ข้อมูลเมื่อ ' + ago(st.checked));
   if (m && st.state === 'offline') notes.push('ข้อมูลด้านบนจาก ' + ago(st.seen));
   if (st.pending) notes.push('งานค้าง ' + st.pending);

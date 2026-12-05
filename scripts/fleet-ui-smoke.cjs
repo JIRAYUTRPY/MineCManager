@@ -103,6 +103,13 @@ const { chromium } = require('playwright');
     // The installed server appears in the list with its row actions.
     await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11'));
     if (!(await page.locator('#deploy').isEnabled())) throw Error('Actions stayed locked with a live agent');
+    // The sidebar shows the running release and commit; an agent of another version is flagged.
+    if ((await page.locator('aside .build').textContent()).trim() !== 'MineCManager v0.5.1 · 702a194') throw Error('Panel version: ' + (await page.locator('aside .build').textContent()));
+    await page.goto(base + '/fleet');
+    await page.waitForFunction(() => document.querySelector('#agentInfo')?.textContent.includes('ไม่ตรงกับ Panel v0.5.1'));
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/version.png' });
+    await page.goto(base + '/fleet/minecraft');
+    await page.waitForFunction(() => document.querySelector('#serverRows')?.textContent.includes('paper 1.21.11') && !document.querySelector('#deploy')?.disabled);
     // Live log opens the log modal and streams the server journal through the agent; closing stops it.
     await page.locator('#serverRows button', { hasText: 'Live log' }).click();
     await page.waitForFunction(() => document.querySelector('#logModal[open] pre')?.textContent.includes('Done (1.0s)'));

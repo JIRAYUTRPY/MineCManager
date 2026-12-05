@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,8 +125,39 @@ var onBehalfOf = regexp.MustCompile(`^[A-Za-z0-9_.:@/-]{1,128}$`)
 // rankGroup is a LuckPerms group name.
 var rankGroup = regexp.MustCompile(`^[a-z0-9_-]{1,36}$`)
 
-// version is stamped at build time (-ldflags "-X main.version=0.1.0"); "dev" for local builds.
-var version = "dev"
+// version and commit are stamped at build time (-ldflags "-X main.version=0.5.1 -X
+// main.commit=<sha>"); "dev" for local builds. Without a stamped commit, the Go toolchain's VCS
+// stamp (go build inside a git checkout) is used.
+var version, commit = "dev", ""
+
+// buildInfo returns the version to show ("v0.5.1", or "dev…" as stamped) and a short commit
+// ("abc1234", "abc1234+" when built from a modified tree; empty when unknown).
+func buildInfo() (string, string) {
+	shown := version
+	if len(shown) > 0 && shown[0] >= '0' && shown[0] <= '9' {
+		shown = "v" + shown
+	}
+	rev, dirty := commit, false
+	if rev == "" {
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			for _, s := range bi.Settings {
+				switch s.Key {
+				case "vcs.revision":
+					rev = s.Value
+				case "vcs.modified":
+					dirty = s.Value == "true"
+				}
+			}
+		}
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if dirty && rev != "" {
+		rev += "+"
+	}
+	return shown, rev
+}
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true, "ranks:read": true, "ranks:write": true}
@@ -658,7 +690,11 @@ func main() {
 	if listen == "" {
 		listen = "127.0.0.1:9080"
 	}
-	log.Printf("MineCManager Panel %s listening on %s", version, listen)
+	shown, rev := buildInfo()
+	if rev != "" {
+		shown += " (" + rev + ")"
+	}
+	log.Printf("MineCManager Panel %s listening on %s", shown, listen)
 	log.Fatal((&http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 11 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}).ListenAndServe())
 }
 

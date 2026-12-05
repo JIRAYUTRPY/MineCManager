@@ -95,3 +95,16 @@ func TestGatewayStatusesBecome503(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildInfoShowsReleaseAndShortCommit(t *testing.T) {
+	oldV, oldC := version, commit
+	defer func() { version, commit = oldV, oldC }()
+	version, commit = "0.5.1", "702a1945f3c1d2e8"
+	if v, c := buildInfo(); v != "v0.5.1" || c != "702a194" {
+		t.Fatalf("got %q %q", v, c)
+	}
+	version, commit = "dev-202612061200", "abc"
+	if v, c := buildInfo(); v != "dev-202612061200" || c != "abc" {
+		t.Fatalf("dev build: got %q %q", v, c)
+	}
+}

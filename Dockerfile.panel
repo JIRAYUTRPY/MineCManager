@@ -11,11 +11,12 @@ FROM --platform=$BUILDPLATFORM golang:1.25.5-alpine AS build
 ARG TARGETOS TARGETARCH
 # Release version without the leading v (0.1.0); CI passes it from the git tag.
 ARG VERSION=dev
+ARG COMMIT=
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-X main.version=$VERSION" -o /mcm-panel ./cmd/panel
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-X main.version=$VERSION -X main.commit=$COMMIT" -o /mcm-panel ./cmd/panel
 # The agent the Panel installs on Fleet VMs over SSH, for both supported VM architectures.
 RUN mkdir /bundle && for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-X main.version=$VERSION" -o /bundle/mcm-vm-agent-linux-$arch ./cmd/vm-agent; done
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS bridge

@@ -52,9 +52,11 @@ jobs:
           jars=(paper-bridge/target/mcm-paper-bridge-*.jar)
           test "${#jars[@]}" = 1
           cp "${jars[0]}" dist/MineCManagerBridge.jar
+          # The Panel shows its release and commit (sidebar); tags are vX.Y.Z, the stamp is X.Y.Z.
+          case "$GITHUB_REF_NAME" in v[0-9]*) version="${GITHUB_REF_NAME#v}" ;; *) version=dev ;; esac
           for arch in amd64 arm64; do
             for component in panel agent; do
-              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "dist/mcm-$component-linux-$arch" "./cmd/$component"
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X main.version=$version -X main.commit=$GITHUB_SHA" -o "dist/mcm-$component-linux-$arch" "./cmd/$component"
             done
           done
           cd dist
