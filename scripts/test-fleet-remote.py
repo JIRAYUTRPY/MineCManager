@@ -161,6 +161,17 @@ class RemoteTests(unittest.TestCase):
    remote.migrate({'server':'survival','version':'1.21.4','confirm':'survival'})
   self.assertEqual(calls[-1],('systemctl','start','mcm-survival.service'));self.assertEqual((root/'server.jar').read_bytes(),b'old jar');self.assertFalse((root/remote.STAGED).exists())
   self.assertNotIn('previous',json.loads((remote.STATE/'servers'/'survival.json').read_text()))
+ def test_base_stays_traversable_under_agent_umask(self):
+  old=remote.os.umask(0o027)
+  try:
+   remote.BASE.rmdir()
+   with patch.object(remote.pwd,'getpwnam',return_value=pwd.getpwuid(remote.os.getuid())),patch.object(remote.os,'chown') as chown:
+    remote.ensure_base()
+    self.assertEqual(stat.S_IMODE(remote.BASE.stat().st_mode),0o775);chown.assert_called_once()
+   remote.os.chmod(remote.BASE,0o750)
+   with patch.object(remote.pwd,'getpwnam',side_effect=KeyError('mcm-game')):remote.ensure_base()
+   self.assertEqual(stat.S_IMODE(remote.BASE.stat().st_mode),0o755)
+  finally:remote.os.umask(old)
  def test_live_run_streams_log_frames(self):
   out=io.StringIO()
   with patch.object(remote.sys,'stdout',out):

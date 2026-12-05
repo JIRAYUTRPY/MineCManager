@@ -206,6 +206,14 @@ def read_env(path):
 def owned(path, mode, user='root', group='root'):
     os.chown(path, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid); os.chmod(path, mode)
 
+def ensure_base():
+    """Keep /srv/minecmanager traversable by mcm-game. The VM agent runs with UMask=0027, so a
+    directory it creates would be 0750 root:root and every game unit fails at CHDIR."""
+    BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    try: game=pwd.getpwnam('mcm-game')
+    except KeyError: os.chmod(BASE,0o755);return
+    os.chown(BASE,0,game.pw_gid);os.chmod(BASE,0o775)
+
 def share_server_tree(sid, root):
     """Let the agent (root) and the game user share a server: files the agent creates stay group
     mcm-game (setgid directories), group-writable, and the game unit writes with UMask 0007."""
@@ -309,7 +317,7 @@ def deploy(q):
     run('env','DEBIAN_FRONTEND=noninteractive','apt-get','install','-y','openjdk-'+str(java)+'-jre-headless','ca-certificates',live=True)
     try: pwd.getpwnam('mcm-game')
     except KeyError: log('สร้างผู้ใช้ระบบ mcm-game');run('useradd','--system','--user-group','--home-dir',str(BASE),'--shell','/usr/sbin/nologin','mcm-game')
-    BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    ensure_base()
     root.mkdir(mode=0o750)
     try:
         download_jar(url, checksum, algorithm, root/'server.jar')
@@ -323,6 +331,7 @@ def deploy(q):
         service='[Unit]\nDescription=MineCManager '+sid+'\nAfter=network-online.target\n[Service]\nUser=mcm-game\nGroup='+str(account.pw_gid)+'\nWorkingDirectory='+str(root)+'\nExecStart='+str(candidates[0])+' -Xms512M -Xmx'+str(ram)+'M -jar server.jar nogui\nRestart=on-failure\nTimeoutStopSec=180\nKillSignal=SIGINT\nSuccessExitStatus=0 130 143\nUMask=0027\nNoNewPrivileges=true\nProtectSystem=strict\nReadWritePaths='+str(root)+'\nProtectHome=true\nPrivateTmp=true\n[Install]\nWantedBy=multi-user.target\n'
         log('เขียน systemd unit '+unit(sid))
         atomic(UNITS/unit(sid),service.encode(),0o644)
+        if (AGENT_ETC/'paper.env').exists(): share_server_tree(sid,root)
         record=dict(server=sid,platform=q['platform'],version=q['version'],build=build,java=java,port=port,ram_mb=ram,path=str(root),sha256=hashlib.sha256((root/'server.jar').read_bytes()).hexdigest())
         atomic(STATE/'servers'/(sid+'.json'),json.dumps(record).encode())
         run('systemctl','daemon-reload',live=True);run('systemctl','enable','--now',unit(sid),live=True)
@@ -557,6 +566,7 @@ def main(q):
     with open(STATE/'control.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         for d in ('servers','file-history','backups'): (STATE/d).mkdir(mode=0o700,exist_ok=True)
+        if BASE.is_dir(): ensure_base()
         action=q['action']
         if action=='servers':return {'servers':server_list()}
         if action=='deploy':return deploy(q)
