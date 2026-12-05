@@ -109,7 +109,7 @@
 <section>
 <div class="vm-head"><div class="card-head"><h2>API keys</h2><p class="hint">Key สำหรับบอท integration และ Agent เดิม · token แสดงครั้งเดียวตอนสร้าง</p></div>
 <button id="keys" type="button" class="ghost">รีเฟรช</button></div>
-<div class="scroll"><table><thead><tr><th>ID</th><th>Scopes</th><th>Node</th><th>คำสั่ง RCON</th><th>หมดอายุ</th><th></th></tr></thead><tbody id="keyRows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>ID</th><th>Scopes</th><th>Node</th><th>คำสั่ง RCON</th><th>กลุ่ม rank</th><th>IP</th><th>หมดอายุ</th><th></th></tr></thead><tbody id="keyRows"></tbody></table></div>
 </section>
 <section>
 <div class="card-head"><h2>สร้าง API key</h2><p class="hint">เลือกเฉพาะสิทธิ์ที่ต้องใช้ · จำกัด node ได้ (ยกเว้น scope ผู้ดูแล)</p></div>
@@ -129,6 +129,14 @@
 <label class="check"><input id="rconAll" type="checkbox"> ทุกคำสั่ง (รวม op, stop, ban)</label>
 <label>คำสั่งที่อนุญาต (ชื่อคำสั่ง คั่นด้วย , หรือเว้นวรรค) <input id="rconCommands" value="list say whitelist" autocomplete="off"></label>
 <p class="hint">เทียบกับคำแรกของคำสั่ง เช่น <code>say</code> อนุญาต <code>say สวัสดี</code> · แนะนำให้จำกัดคำสั่งสำหรับบอท</p>
+</fieldset>
+<fieldset class="scope-picker" id="keyRanks" hidden><legend>กลุ่ม rank ที่ตั้งได้</legend>
+<label class="check"><input id="ranksAll" type="checkbox"> ทุกกลุ่ม (รวมกลุ่มแอดมิน)</label>
+<label>กลุ่ม LuckPerms ที่อนุญาต (คั่นด้วย , หรือเว้นวรรค) <input id="rankGroups" value="default vip" autocomplete="off"></label>
+</fieldset>
+<fieldset class="scope-picker"><legend>IP ที่ใช้ key ได้</legend>
+<label>IP หรือ CIDR ของ backend (คั่นด้วย , หรือเว้นวรรค · ว่าง = ทุก IP) <input id="keyIPs" placeholder="เช่น 10.0.0.5, 10.0.1.0/24" autocomplete="off"></label>
+<p class="hint">แนะนำสำหรับ key ของ website backend: token ที่รั่วจะใช้จากที่อื่นไม่ได้ · ถ้าเรียกผ่าน Cloudflare Tunnel ระบบเทียบกับ IP จริงของผู้เรียก</p>
 </fieldset>
 <div class="toolbar"><button id="createKey" class="primary">สร้าง key</button></div>
 </form>

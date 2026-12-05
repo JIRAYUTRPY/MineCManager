@@ -500,6 +500,8 @@ async function loadKeys() {
         cell(k.scopes.join(', ')),
         cell(k.nodes?.length ? k.nodes.join(', ') : 'ทุก node'),
         cell(rcon),
+        cell(k.scopes.includes('ranks:write') ? (k.rank_groups?.length ? k.rank_groups.join(', ') : 'ทุกกลุ่ม') : '—'),
+        cell(k.allowed_ips?.length ? k.allowed_ips.join(', ') : 'ทุก IP'),
         cell(k.expires_at ? new Date(k.expires_at).toLocaleString() : 'ไม่หมดอายุ'),
         actions
       );
@@ -528,6 +530,8 @@ const checked = (box) => [...box.querySelectorAll('input:checked')].map((i) => i
 function keyFormState() {
   const scopes = checked($('keyScopes'));
   $('keyRCON').hidden = !scopes.includes('rcon:execute');
+  $('keyRanks').hidden = !scopes.includes('ranks:write');
+  $('rankGroups').disabled = $('ranksAll').checked;
   $('rconCommands').disabled = $('rconAll').checked;
   $('keyNodes').hidden = $('keyAllNodes').checked;
   // Administrative keys cannot be node restricted.
@@ -548,7 +552,10 @@ $('keyForm')?.addEventListener(
     if (!$('keyAllNodes').checked && !nodes.length) throw Error('เลือก node อย่างน้อย 1 ตัว หรือติ๊ก "ทุก node"');
     const rcon = scopes.includes('rcon:execute') && !$('rconAll').checked ? val('rconCommands').toLowerCase().split(/[\s,]+/).filter(Boolean) : [];
     if (scopes.includes('rcon:execute') && !$('rconAll').checked && !rcon.length) throw Error('ใส่คำสั่ง RCON ที่อนุญาต หรือติ๊ก "ทุกคำสั่ง"');
-    const body = { id: val('keyID'), scopes, nodes, rcon_commands: rcon };
+    const words = (id) => val(id).split(/[\s,]+/).filter(Boolean);
+    const ranks = scopes.includes('ranks:write') && !$('ranksAll').checked ? words('rankGroups').map((g) => g.toLowerCase()) : [];
+    if (scopes.includes('ranks:write') && !$('ranksAll').checked && !ranks.length) throw Error('ใส่กลุ่ม rank ที่อนุญาต หรือติ๊ก "ทุกกลุ่ม"');
+    const body = { id: val('keyID'), scopes, nodes, rcon_commands: rcon, rank_groups: ranks, allowed_ips: words('keyIPs') };
     if (val('expiry')) body.expires_at = new Date(val('expiry')).toISOString();
     const created = await Panel.api('/v1/keys', 'POST', body);
     $('newKeyID').textContent = created.id;

@@ -214,6 +214,11 @@ func (b *browserRunner) Run(_ context.Context, _ fleet.Host, q map[string]any) (
 			}
 		}
 		out = map[string]any{"eula": b.eula, "properties": b.props, "port": "25565", "rcon": true, "restart_required": restart, "applied_live": []string{}}
+	case "rank":
+		out = map[string]any{"uuid": q["uuid"], "name": q["name"], "op": q["op"], "group": q["group"], "output": "ok"}
+		if q["op"] == "info" {
+			out = map[string]any{"uuid": q["uuid"], "name": q["name"], "op": "info", "groups": []string{"vip"}, "output": "Notch's parent groups:\n> vip"}
+		}
 	case "rcon":
 		reply := map[string]string{"list": "There are 0 of a max of 20 players online: "}[q["command"].(string)]
 		out = map[string]any{"command": q["command"], "output": reply}

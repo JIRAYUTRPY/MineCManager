@@ -1090,6 +1090,87 @@ paths:
         in: path
         required: true
         schema: *id001
+  /v1/nodes/{nodeId}/ranks:
+    post:
+      summary: Set, add or remove a player's LuckPerms group on a Fleet server
+      operationId: post__v1_nodes_nodeId_ranks
+      x-required-scope: ranks:write
+      description: |
+        The Panel resolves the player (name or UUID) with Mojang and builds `lp user <uuid> parent
+        <action> <group>` itself, run over loopback RCON on the VM; callers never send raw
+        commands. Keys may be limited to some groups (rank_groups), checked on request and again at
+        dispatch. Needs LuckPerms on the server and the server running. Send
+        X-MCM-On-Behalf-Of with the website user so the audit shows who asked.
+      parameters:
+      - $ref: '#/components/parameters/OnBehalfOf'
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [player, group, action]
+              properties:
+                player:
+                  type: string
+                  description: Minecraft Java name or UUID
+                group:
+                  type: string
+                  pattern: '^[a-z0-9_-]{1,36}$'
+                action:
+                  type: string
+                  enum: [set, add, remove]
+            example: {"player": "Notch", "group": "vip", "action": "set"}
+      responses:
+        '200':
+          description: LuckPerms answered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rank'
+        '202':
+          description: Still running on the VM after 60 s
+        '400':
+          description: Invalid body
+        '403':
+          description: Missing ranks:write, wrong node or address, or a group outside the key's rank_groups
+        '422':
+          description: Unknown Minecraft account, server not running, RCON not ready or LuckPerms missing
+  /v1/nodes/{nodeId}/ranks/{player}:
+    get:
+      summary: A player's LuckPerms groups on a Fleet server
+      operationId: get__v1_nodes_nodeId_ranks_player
+      x-required-scope: ranks:read (or ranks:write)
+      parameters:
+      - $ref: '#/components/parameters/OnBehalfOf'
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: player
+        in: path
+        required: true
+        description: Minecraft Java name or UUID
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Groups parsed from LuckPerms, with its raw reply
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rank'
+        '403':
+          description: Missing scope, wrong node or address
+        '422':
+          description: Unknown Minecraft account, server not running, RCON not ready or LuckPerms missing
   /v1/nodes/{nodeId}/rcon:
     post:
       summary: Run one console command on a Fleet server over RCON
@@ -1803,7 +1884,28 @@ components:
       name: X-MCM-Request
       required: true
       schema: {type: string, enum: ["1"]}
+  parameters:
+    OnBehalfOf:
+      name: X-MCM-On-Behalf-Of
+      in: header
+      required: false
+      description: 'Who a service key acts for (e.g. web:user/1234), 1-128 of A-Z a-z 0-9 _ . : @ / -. Recorded in every audit event of the request; never used for authorization. Accepted on every /v1/nodes request.'
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_.:@/-]{1,128}$'
   schemas:
+    Rank:
+      type: object
+      properties:
+        uuid: {type: string, format: uuid}
+        name: {type: string}
+        op: {type: string, enum: [info, set, add, remove]}
+        group: {type: string}
+        groups:
+          type: array
+          items: {type: string}
+          description: Only for info
+        output: {type: string, description: LuckPerms reply, colour codes removed}
     Whitelist:
       type: object
       properties:
@@ -2044,7 +2146,7 @@ components:
           description: Optional custom secret; omitted means cryptographically generated.
         scopes:
           type: array
-          description: 'Scopes: admin:fleet, admin:keys, admin:nodes, audit:read, nodes:read, nodes:control, plugins:read, plugins:write, configs:read, configs:write, backups:read, backups:write, backups:restore, players:read, inventory:read, inventory:write, resources:read, whitelist:read, whitelist:write, rcon:execute'
+          description: 'Scopes: admin:fleet, admin:keys, admin:nodes, audit:read, nodes:read, nodes:control, plugins:read, plugins:write, configs:read, configs:write, backups:read, backups:write, backups:restore, players:read, inventory:read, inventory:write, resources:read, whitelist:read, whitelist:write, rcon:execute, ranks:read, ranks:write'
           items: *id001
         nodes:
           type: array
@@ -2060,6 +2162,20 @@ components:
           items:
             type: string
             pattern: '^[a-z0-9_:.-]{1,32}$'
+        allowed_ips:
+          type: array
+          maxItems: 32
+          description: Addresses or CIDRs the key may be used from (e.g. a website backend); empty allows any address. On the Cloudflare Tunnel listener the visitor address (Cf-Connecting-Ip) is compared; elsewhere the TCP peer.
+          items:
+            type: string
+            example: 10.0.0.0/24
+        rank_groups:
+          type: array
+          maxItems: 64
+          description: With ranks:write, the LuckPerms groups the key may set, add or remove; empty allows every group.
+          items:
+            type: string
+            pattern: '^[a-z0-9_-]{1,36}$'
       required:
       - id
       - scopes
@@ -2084,6 +2200,16 @@ components:
           nullable: true
           items:
             type: string
+        allowed_ips:
+          type: array
+          nullable: true
+          items:
+            type: string
+        rank_groups:
+          type: array
+          nullable: true
+          items:
+            type: string
     AuditEvent:
       type: object
       properties:
@@ -2094,6 +2220,12 @@ components:
         phase: *id001
         key_id: *id001
         node_id: *id001
+        on_behalf_of:
+          type: string
+          description: The X-MCM-On-Behalf-Of header of the request (tracing only, never authorization)
+        job:
+          type: string
+          description: The Fleet job a whitelist, rcon or ranks request ran as
         action: *id001
         status:
           type: integer

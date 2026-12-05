@@ -78,7 +78,7 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/keys" && r.Method == "GET" {
 		out := []map[string]any{}
 		for _, k := range s.cfg.Keys {
-			out = append(out, map[string]any{"id": k.ID, "scopes": k.Scopes, "nodes": k.Nodes, "expires_at": k.ExpiresAt, "revoked": k.Revoked, "rcon_commands": k.RCONCommands})
+			out = append(out, map[string]any{"id": k.ID, "scopes": k.Scopes, "nodes": k.Nodes, "expires_at": k.ExpiresAt, "revoked": k.Revoked, "rcon_commands": k.RCONCommands, "allowed_ips": k.AllowedIPs, "rank_groups": k.RankGroups})
 		}
 		writeJSON(w, 200, out)
 		return
@@ -98,6 +98,8 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 			Nodes     []string   `json:"nodes"`
 			ExpiresAt *time.Time `json:"expires_at"`
 			RCON      []string   `json:"rcon_commands"`
+			IPs       []string   `json:"allowed_ips"`
+			Ranks     []string   `json:"rank_groups"`
 		}
 		if decodeJSON(w, r, &input) != nil {
 			http.Error(w, "invalid key request", 400)
@@ -116,7 +118,7 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h := sha256.Sum256([]byte(input.Token))
-		next.Keys = append(next.Keys, keyConfig{ID: input.ID, SHA256: hex.EncodeToString(h[:]), Scopes: input.Scopes, Nodes: input.Nodes, ExpiresAt: input.ExpiresAt, RCONCommands: input.RCON})
+		next.Keys = append(next.Keys, keyConfig{ID: input.ID, SHA256: hex.EncodeToString(h[:]), Scopes: input.Scopes, Nodes: input.Nodes, ExpiresAt: input.ExpiresAt, RCONCommands: input.RCON, AllowedIPs: input.IPs, RankGroups: input.Ranks})
 		result = map[string]string{"id": input.ID, "token": input.Token}
 		status = 201
 	case strings.HasPrefix(r.URL.Path, "/v1/keys/") && r.Method == "DELETE":

@@ -132,6 +132,7 @@ func (s *server) rconAllowed(actor, name string) bool {
 // answerJob queues a limited Fleet job, waits up to 60 s and answers with its result.
 func (s *server) answerJob(w http.ResponseWriter, r *http.Request, event auditEvent, actor, host, action string, input map[string]any) {
 	job, code, err := s.fleet.Submit(actor, host, action, input)
+	event.Job = job.ID
 	if err != nil {
 		event.Status = code
 		_ = s.record(event)
@@ -149,7 +150,7 @@ func (s *server) answerJob(w http.ResponseWriter, r *http.Request, event auditEv
 	case done.Status != "succeeded":
 		// Errors about the request itself (unknown account, RCON off, server stopped) are 422.
 		event.Status = 502
-		for _, user := range []string{"no Minecraft Java account", "is not a Minecraft name", "not on the whitelist", "RCON", "not running"} {
+		for _, user := range []string{"no Minecraft Java account", "is not a Minecraft name", "not on the whitelist", "RCON", "not running", "LuckPerms"} {
 			if strings.Contains(done.Error, user) {
 				event.Status = 422
 			}
@@ -168,14 +169,83 @@ func (s *server) answerJob(w http.ResponseWriter, r *http.Request, event auditEv
 	}
 }
 
+// nodeRanks serves the rank API of a Fleet server (LuckPerms through RCON):
+// POST /v1/nodes/<node>/ranks {player, group, action: set|add|remove} and
+// GET /v1/nodes/<node>/ranks/<player> (the player's groups). The player is a name or UUID that the
+// Panel resolves with Mojang; the Panel builds the lp command, so callers never send raw commands.
+// Keys may be limited to some groups (rank_groups).
+func (s *server) nodeRanks(w http.ResponseWriter, r *http.Request, node nodeConfig, parts []string, actor string, event auditEvent) {
+	if s.fleet == nil || !node.Fleet {
+		http.Error(w, "ranks are available for Fleet servers (installed from the Panel) only", 404)
+		return
+	}
+	host, server, ok := s.fleet.NodeTarget(node.ID)
+	if !ok {
+		http.Error(w, "the VM agent has not reported this server yet", 503)
+		return
+	}
+	input := map[string]any{"server": server, "op": "info"}
+	if r.Method == "POST" {
+		var q struct {
+			Player string `json:"player"`
+			Group  string `json:"group"`
+			Action string `json:"action"`
+		}
+		if decodeJSON(w, r, &q) != nil || q.Player == "" || !rankGroup.MatchString(q.Group) || !slices.Contains([]string{"set", "add", "remove"}, q.Action) {
+			http.Error(w, `body {"player": "name or UUID", "group": "vip", "action": "set|add|remove"} required (group: a-z, 0-9, _ or -)`, 400)
+			return
+		}
+		if !s.rankAllowed(actor, q.Group) {
+			event.Status = 403
+			_ = s.record(event)
+			http.Error(w, "this key may not grant the group "+q.Group+" (rank_groups)", 403)
+			return
+		}
+		input["player"], input["group"], input["op"] = strings.TrimSpace(q.Player), q.Group, q.Action
+		event.Action = "POST /v1/nodes/" + node.ID + "/ranks " + q.Action + " group=" + q.Group + " player=" + strings.TrimSpace(q.Player)
+	} else {
+		input["player"] = parts[4]
+		event.Action = "GET /v1/nodes/" + node.ID + "/ranks player=" + parts[4]
+	}
+	if e := s.record(event); e != nil {
+		http.Error(w, "audit unavailable; request not dispatched", 503)
+		return
+	}
+	event.Phase = "result"
+	s.answerJob(w, r, event, actor, host, "rank", input)
+}
+
+// rankAllowed applies a key's rank_groups limit; accounts (roles) have no per-group limit.
+func (s *server) rankAllowed(actor, group string) bool {
+	if strings.HasPrefix(actor, "user:") {
+		return true
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	for _, k := range s.cfg.Keys {
+		if k.ID == actor {
+			return len(k.RankGroups) == 0 || slices.Contains(k.RankGroups, group)
+		}
+	}
+	return false
+}
+
 // fleetActionGuard re-checks, at dispatch, an actor without admin:fleet for a limited job:
-// whitelist jobs need whitelist scopes, rcon jobs rcon:execute and the key's command limit.
+// whitelist jobs need whitelist scopes, rcon jobs rcon:execute and the key's command limit, rank
+// jobs ranks scopes and the key's group limit.
 func (s *server) fleetActionGuard(actor, action, node string, input map[string]any) bool {
-	need := map[string][]string{"whitelist": {"whitelist:write"}, "whitelist-list": {"whitelist:read", "whitelist:write"}, "rcon": {"rcon:execute"}}[action]
+	need := map[string][]string{"whitelist": {"whitelist:write"}, "whitelist-list": {"whitelist:read", "whitelist:write"}, "rcon": {"rcon:execute"}, "rank": {"ranks:write"}}[action]
 	if action == "rcon" {
 		cmd, _ := input["command"].(string)
 		_, name, err := rconCommand(cmd)
 		if err != nil || !s.rconAllowed(actor, name) {
+			return false
+		}
+	}
+	if action == "rank" {
+		if input["op"] == "info" {
+			need = []string{"ranks:read", "ranks:write"}
+		} else if group, _ := input["group"].(string); !rankGroup.MatchString(group) || !s.rankAllowed(actor, group) {
 			return false
 		}
 	}

@@ -200,6 +200,9 @@ const { chromium } = require('playwright');
     await page.locator('#keyAllNodes').uncheck();
     await page.locator('#keyNodes input[value="game-survival"]').check();
     await page.locator('#rconCommands').fill('list, say');
+    await page.locator('#keyScopes input[value="ranks:write"]').check();
+    await page.locator('#rankGroups').fill('default, vip');
+    await page.locator('#keyIPs').fill('127.0.0.1, ::1');
     if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/keys.png', fullPage: true });
     await page.locator('#createKey').click();
     await page.waitForFunction(() => document.querySelector('#newKeyToken')?.textContent.length >= 32);
@@ -213,6 +216,18 @@ const { chromium } = require('playwright');
     if (botAdd.status() !== 200) throw Error('Bot whitelist add returned ' + botAdd.status());
     const botFleet = await page.request.get(base + '/v1/fleet/status', { headers: bot });
     if (botFleet.status() !== 403) throw Error('Bot key reached the Fleet API');
+    // Ranks: the Panel builds the LuckPerms command; the key may grant only its groups.
+    const ranked = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'vip', action: 'set' }, headers: { ...bot, 'X-MCM-On-Behalf-Of': 'web:user/42' } });
+    const rankedBody = await ranked.json();
+    if (ranked.status() !== 200 || rankedBody.uuid !== '069a79f4-44e9-4726-a5be-fca90e38aaf5') throw Error('Rank API: ' + ranked.status() + ' ' + JSON.stringify(rankedBody));
+    const admin = await page.request.post(base + '/v1/nodes/game-survival/ranks', { data: { player: 'Notch', group: 'admin', action: 'set' }, headers: bot });
+    if (admin.status() !== 403) throw Error('Rank outside rank_groups returned ' + admin.status());
+    const groups = await page.request.get(base + '/v1/nodes/game-survival/ranks/Notch', { headers: bot });
+    if (groups.status() !== 200 || !(await groups.json()).groups.includes('vip')) throw Error('Rank info: ' + groups.status());
+    // A key bound to another address is refused from here.
+    const elsewhere = await page.request.post(base + '/v1/keys', { data: { id: 'elsewhere', scopes: ['nodes:read'], allowed_ips: ['10.9.9.9'] }, headers: { 'X-MCM-Request': '1' } });
+    const far = { Authorization: 'Bearer ' + (await elsewhere.json()).token };
+    if ((await page.request.get(base + '/v1/nodes', { headers: far })).status() !== 403) throw Error('IP-bound key accepted from another address');
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');

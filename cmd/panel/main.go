@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,7 +37,48 @@ type keyConfig struct {
 	// RCONCommands limits rcon:execute to these commands (first word, e.g. "say", "whitelist");
 	// empty allows every console command.
 	RCONCommands []string `json:"rcon_commands,omitempty"`
+	// AllowedIPs limits where the key may be used from (IPs or CIDRs); empty allows any address.
+	AllowedIPs []string `json:"allowed_ips,omitempty"`
+	// RankGroups limits ranks:write to these LuckPerms groups; empty allows any group.
+	RankGroups []string `json:"rank_groups,omitempty"`
 }
+
+// ipAllowed reports whether the request's peer may use the key. On the tunnel listener the peer
+// is the visitor's address (Cf-Connecting-Ip); otherwise it is the TCP peer.
+func (k keyConfig) ipAllowed(r *http.Request) bool {
+	if len(k.AllowedIPs) == 0 {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, a := range k.AllowedIPs {
+		if p, err := allowedPrefix(a); err == nil && p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedPrefix parses an allowed_ips entry: an address (a /32 or /128) or a CIDR.
+func allowedPrefix(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		return p.Masked(), err
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()), nil
+}
+
 type nodeConfig struct {
 	ID       string `json:"id"`
 	URL      string `json:"url"`
@@ -69,13 +111,23 @@ type auditEvent struct {
 	NodeID    string    `json:"node_id"`
 	Action    string    `json:"action"`
 	Status    int       `json:"status"`
+	// OnBehalfOf is who a service (e.g. a website backend) acted for (X-MCM-On-Behalf-Of); it is
+	// recorded for tracing only and never used for authorization.
+	OnBehalfOf string `json:"on_behalf_of,omitempty"`
+	// Job links a limited API request (whitelist, rcon, ranks) to the Fleet job that ran it.
+	Job string `json:"job,omitempty"`
 }
+
+var onBehalfOf = regexp.MustCompile(`^[A-Za-z0-9_.:@/-]{1,128}$`)
+
+// rankGroup is a LuckPerms group name.
+var rankGroup = regexp.MustCompile(`^[a-z0-9_-]{1,36}$`)
 
 // version is stamped at build time (-ldflags "-X main.version=0.1.0"); "dev" for local builds.
 var version = "dev"
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true}
+var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true, "ranks:read": true, "ranks:write": true}
 
 func validate(c config) error {
 	if len(c.Keys) == 0 {
@@ -121,6 +173,25 @@ func validate(c config) error {
 				return fmt.Errorf("key %s: invalid RCON command %q (one lowercase word, e.g. say)", k.ID, c)
 			}
 		}
+		if len(k.AllowedIPs) > 32 {
+			return fmt.Errorf("key %s: at most 32 allowed IPs", k.ID)
+		}
+		for _, a := range k.AllowedIPs {
+			if _, err := allowedPrefix(a); err != nil {
+				return fmt.Errorf("key %s: invalid allowed IP %q (an address or CIDR, e.g. 10.0.0.5 or 10.0.0.0/24)", k.ID, a)
+			}
+		}
+		if len(k.RankGroups) > 0 && !slices.Contains(k.Scopes, "ranks:write") {
+			return fmt.Errorf("key %s: rank groups need the ranks:write scope", k.ID)
+		}
+		if len(k.RankGroups) > 64 {
+			return fmt.Errorf("key %s: at most 64 rank groups", k.ID)
+		}
+		for _, g := range k.RankGroups {
+			if !rankGroup.MatchString(g) {
+				return fmt.Errorf("key %s: invalid rank group %q (LuckPerms group name: a-z, 0-9, _ or -)", k.ID, g)
+			}
+		}
 	}
 	for _, n := range c.Nodes {
 		if !validID.MatchString(n.ID) || nodes[n.ID] || n.TokenEnv == "" && !n.Fleet {
@@ -164,7 +235,7 @@ func (s *server) authorize(r *http.Request, scope string) (string, bool) {
 	for _, k := range s.cfg.Keys {
 		expected, _ := hex.DecodeString(k.SHA256)
 		if subtle.ConstantTimeCompare(hash[:], expected) == 1 {
-			if k.Revoked || (k.ExpiresAt != nil && !time.Now().Before(*k.ExpiresAt)) {
+			if k.Revoked || (k.ExpiresAt != nil && !time.Now().Before(*k.ExpiresAt)) || !k.ipAllowed(r) {
 				return k.ID, false
 			}
 			for _, sc := range k.Scopes {
@@ -272,7 +343,11 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.RLock()
 	view := &server{cfg: s.cfg}
 	s.cfgMu.RUnlock()
-	event := auditEvent{RequestID: requestID(), Phase: "intent", Action: r.Method + " " + r.URL.Path}
+	event := auditEvent{RequestID: requestID(), Phase: "intent", Action: r.Method + " " + r.URL.Path, OnBehalfOf: r.Header.Get("X-MCM-On-Behalf-Of")}
+	if event.OnBehalfOf != "" && !onBehalfOf.MatchString(event.OnBehalfOf) {
+		http.Error(w, "X-MCM-On-Behalf-Of: 1-128 of A-Z a-z 0-9 _ . : @ / -", 400)
+		return
+	}
 	w.Header().Set("X-Request-ID", event.RequestID)
 	if r.Method == "GET" && r.URL.Path == "/v1/nodes" {
 		id, ok := view.authorize(r, "nodes:read")
@@ -354,6 +429,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "backups:restore"
 	case endpoint == "rcon" && r.Method == "POST":
 		scope = "rcon:execute"
+	case endpoint == "ranks" && r.Method == "POST":
+		scope = "ranks:write"
+	case len(parts) == 5 && parts[3] == "ranks" && r.Method == "GET":
+		scope = "ranks:read"
 	case endpoint == "whitelist" && r.Method == "GET":
 		scope = "whitelist:read"
 	case endpoint == "whitelist" && r.Method == "POST" || len(parts) == 5 && parts[3] == "whitelist" && r.Method == "DELETE":
@@ -363,8 +442,8 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, ok := view.authorize(r, scope)
-	if !ok && scope == "whitelist:read" {
-		id, ok = view.authorize(r, "whitelist:write")
+	if !ok && (scope == "whitelist:read" || scope == "ranks:read") {
+		id, ok = view.authorize(r, strings.Replace(scope, ":read", ":write", 1))
 	}
 	event.KeyID = id
 	event.NodeID = nodeID
@@ -394,6 +473,10 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if endpoint == "rcon" {
 		s.nodeRCON(w, r, *node, id, event)
+		return
+	}
+	if parts[3] == "ranks" {
+		s.nodeRanks(w, r, *node, parts, id, event)
 		return
 	}
 	if parts[3] == "whitelist" {
