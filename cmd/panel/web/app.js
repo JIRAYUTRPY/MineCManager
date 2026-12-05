@@ -359,9 +359,18 @@ window.Panel = (() => {
   // overflow never clips it; it opens upwards when there is no room below.
   function placeMenu(m) {
     const list = m.querySelector('[role=menu]');
-    if (!list || !m.closest('.scroll')) return;
+    if (!list) return;
+    if (!m.closest('.scroll')) {
+      // In-flow menus stay absolute: just shift one back on screen when it would overflow.
+      list.style.left = '';
+      const b = list.getBoundingClientRect();
+      if (b.right > innerWidth - 8) list.style.left = Math.max(8 - b.left, innerWidth - 8 - b.right) + 'px';
+      return;
+    }
     const r = m.querySelector('summary').getBoundingClientRect();
+    // Fixed lists measure percentages against the viewport: size them from the button instead.
     list.style.position = 'fixed';
+    list.style.minWidth = Math.max(r.width, 180) + 'px';
     list.style.left = list.style.top = '0px';
     const w = list.offsetWidth,
       h = list.offsetHeight;
@@ -372,7 +381,9 @@ window.Panel = (() => {
     'toggle',
     (e) => {
       const m = e.target;
-      if (!m.matches?.('details.menu') || !m.open) return;
+      if (!m.matches?.('details.menu')) return;
+      // A closed list forgets its placement, so the next open is measured afresh.
+      if (!m.open) return m.querySelector('[role=menu]')?.removeAttribute('style');
       for (const other of document.querySelectorAll('details.menu[open]')) if (other !== m) other.open = false;
       placeMenu(m);
     },

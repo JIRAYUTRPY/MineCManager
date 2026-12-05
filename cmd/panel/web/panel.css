@@ -1091,6 +1091,19 @@ td .menu summary {
 }
 .menu [role='menu'] {
   min-width: max(100%, 180px);
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  text-align: left;
+}
+/* A row menu's list is moved onto the viewport when it opens: hide it until then. */
+.scroll .menu[open] [role='menu']:not([style*='fixed']) {
+  visibility: hidden;
+}
+.menu [role='menu'] button {
+  flex: none;
+  width: 100%;
+  white-space: normal;
   text-align: left;
 }
 .menu [role='menu'] button.danger {
@@ -1115,6 +1128,10 @@ td button.ghost {
   aside {
     padding-inline: var(--s3);
   }
+}
+/* The job console sits beside the page only when both fit; otherwise it follows the page, so it
+   never squeezes a table into a sideways scroll. */
+@media (max-width: 1499px) {
   main:has(> .console:not([hidden])) {
     display: block;
   }
