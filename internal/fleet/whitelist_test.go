@@ -25,8 +25,8 @@ func TestWhitelistJobsVerifyAccountsAndAllowLimitedActors(t *testing.T) {
 	s.Client = &http.Client{Transport: mojang{}}
 	// The actor has no admin:fleet, only whitelist rights on node game-survival.
 	s.Guard = func(string) bool { return false }
-	s.ActionGuard = func(actor, action, node string) bool {
-		return actor == "bot" && WhitelistActions[action] && node == "game-survival"
+	s.ActionGuard = func(actor, action, node string, _ map[string]any) bool {
+		return actor == "bot" && (action == "whitelist" || action == "whitelist-list") && node == "game-survival"
 	}
 	run := func(actor, action string, input map[string]any) Job {
 		t.Helper()

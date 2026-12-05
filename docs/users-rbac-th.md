@@ -37,7 +37,7 @@
 
 สิทธิ์ `audit:read` เปิดประวัติรวมทั้ง Panel จึงควรเลือกให้เฉพาะบทบาทที่อ่านประวัติทุกเครื่องได้ การตรวจ inventory หรือแทนที่ item จากเว็บใช้ `inventory:read` และการเขียนเพิ่ม `inventory:write` ส่วนการแก้ config ผ่านเว็บต้องอ่านเนื้อหาและเวอร์ชันก่อน จึงต้องมีทั้ง `configs:read` และ `configs:write`
 
-`whitelist:read` และ `whitelist:write` ใช้กับหน้า **Whitelist** และ API `/v1/nodes/<node>/whitelist` ของ server ที่ติดตั้งผ่าน Fleet โดยไม่ต้องมี `admin:fleet` เหมาะกับ API key ของบอทหรือหน้าสมัครสมาชิก ซึ่งจำกัดให้ใช้ได้เฉพาะบาง node ได้ (ดู [whitelist-th.md](whitelist-th.md))
+`whitelist:read` และ `whitelist:write` ใช้กับหน้า **Whitelist** และ API `/v1/nodes/<node>/whitelist` ของ server ที่ติดตั้งผ่าน Fleet โดยไม่ต้องมี `admin:fleet` เหมาะกับ API key ของบอทหรือหน้าสมัครสมาชิก ซึ่งจำกัดให้ใช้ได้เฉพาะบาง node ได้ (ดู [whitelist-th.md](whitelist-th.md)) ส่วน `rcon:execute` ใช้กับหน้า **คอนโซล RCON** และ API `/v1/nodes/<node>/rcon` ซึ่ง API key จำกัดทั้ง node และคำสั่งที่ส่งได้ (`rcon_commands`) ไม่ได้ให้กับบทบาท `viewer` หรือ `operator` โดยอัตโนมัติ
 
 ## หน้าเว็บและค่าที่จำ
 

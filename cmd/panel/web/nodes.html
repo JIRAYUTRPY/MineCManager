@@ -43,10 +43,12 @@
 
 {{define "config"}}
 <section>
-<div class="card-head"><h2>ไฟล์ Config</h2><p class="hint">อ่านไฟล์ก่อนบันทึก ระบบตรวจเวอร์ชันและ syntax ของ JSON/YAML · บันทึกได้เมื่อเซิร์ฟเวอร์หยุดอยู่</p></div>
+<div class="card-head"><h2>ไฟล์ Config</h2><p class="hint">server.properties และ eula.txt แสดงเป็นฟอร์ม ไฟล์อื่นแก้เป็นข้อความ · ระบบตรวจเวอร์ชันและ syntax ของ JSON/YAML · บันทึกได้เมื่อเซิร์ฟเวอร์หยุดอยู่</p></div>
 <div class="toolbar">{{template "nodeSelect" .}}</div>
-<label>Path <input id="configPath" value="server.properties"></label>
-{{if .User.Has "configs:read"}}<div class="toolbar"><button id="readConfig">อ่าน</button></div>{{end}}
+<label>ไฟล์ <input id="configPath" value="server.properties" list="configFiles" autocomplete="off"></label>
+<datalist id="configFiles"><option value="server.properties"><option value="eula.txt"><option value="bukkit.yml"><option value="spigot.yml"></datalist>
+{{if .User.Has "configs:read"}}<div class="toolbar"><button id="readConfig">อ่าน</button><button id="configMode" type="button" class="ghost" hidden>แก้แบบข้อความ</button></div>{{end}}
+<div id="propsForm" class="props-form" hidden {{if not (.User.Has "configs:write")}}data-readonly{{end}}></div>
 <textarea id="configContent" aria-label="Config content" spellcheck="false" {{if not (.User.Has "configs:write")}}readonly{{end}}></textarea>
 {{if .User.Has "configs:write"}}<div class="toolbar"><button id="saveConfig" class="primary">บันทึก</button></div>
 <details class="fold"><summary>คืนค่าเวอร์ชันก่อนหน้า</summary>
@@ -105,23 +107,46 @@
 
 {{define "keys"}}
 <section>
-<div class="card-head"><h2>API keys</h2><p class="hint">Key สำหรับ integration และ Agent เดิม Key ใหม่แสดงครั้งเดียวในผลลัพธ์ด้านล่าง</p></div>
-<div class="toolbar"><button id="keys">รายการ API keys</button></div>
-<details class="fold">
-<summary>สร้าง API key</summary>
+<div class="vm-head"><div class="card-head"><h2>API keys</h2><p class="hint">Key สำหรับบอท integration และ Agent เดิม · token แสดงครั้งเดียวตอนสร้าง</p></div>
+<button id="keys" type="button" class="ghost">รีเฟรช</button></div>
+<div class="scroll"><table><thead><tr><th>ID</th><th>Scopes</th><th>Node</th><th>คำสั่ง RCON</th><th>หมดอายุ</th><th></th></tr></thead><tbody id="keyRows"></tbody></table></div>
+</section>
+<section>
+<div class="card-head"><h2>สร้าง API key</h2><p class="hint">เลือกเฉพาะสิทธิ์ที่ต้องใช้ · จำกัด node ได้ (ยกเว้น scope ผู้ดูแล)</p></div>
+<form id="keyForm">
 <div class="grid">
-<label>ID <input id="keyID"></label>
-<label>Node IDs (ว่าง = ทุก node) <input id="keyNodes"></label>
-<label>หมดอายุ (UTC, ไม่บังคับ) <input id="expiry" placeholder="2027-01-01T00:00:00Z"></label>
+<label>ID <input id="keyID" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="เช่น discord-bot" autocomplete="off"></label>
+<label>หมดอายุ (ไม่บังคับ) <input id="expiry" type="datetime-local"></label>
 </div>
-<label>Scopes (คั่นด้วย comma) <input id="scopes" value="nodes:read,plugins:read"></label>
+<fieldset class="scope-picker" id="keyScopes"><legend>สิทธิ์ (scope)</legend>
+{{$group := ""}}{{range .Scopes}}{{if ne .Group $group}}{{if ne $group ""}}</div>{{end}}{{$group = .Group}}<p class="scope-group">{{.Group}}</p><div class="grid">{{end}}<label class="check"><input type="checkbox" value="{{.Name}}"> <span>{{.Label}} <code>{{.Name}}</code></span></label>{{end}}{{if ne $group ""}}</div>{{end}}
+</fieldset>
+<fieldset class="scope-picker"><legend>Node ที่ใช้ได้</legend>
+<label class="check"><input id="keyAllNodes" type="checkbox" checked> ทุก node</label>
+<div id="keyNodes" class="grid" hidden></div>
+</fieldset>
+<fieldset class="scope-picker" id="keyRCON" hidden><legend>คำสั่ง RCON ที่อนุญาต</legend>
+<label class="check"><input id="rconAll" type="checkbox"> ทุกคำสั่ง (รวม op, stop, ban)</label>
+<label>คำสั่งที่อนุญาต (ชื่อคำสั่ง คั่นด้วย , หรือเว้นวรรค) <input id="rconCommands" value="list say whitelist" autocomplete="off"></label>
+<p class="hint">เทียบกับคำแรกของคำสั่ง เช่น <code>say</code> อนุญาต <code>say สวัสดี</code> · แนะนำให้จำกัดคำสั่งสำหรับบอท</p>
+</fieldset>
 <div class="toolbar"><button id="createKey" class="primary">สร้าง key</button></div>
-</details>
-<details class="fold">
-<summary>ยกเลิก key</summary>
-<label>ID <input id="revokeID"></label>
-<div class="toolbar"><button id="revoke" class="danger">ยกเลิกสิทธิ์</button></div>
-</details>
+</form>
+<div id="newKey" class="callout" hidden><p><strong>Token ของ <span id="newKeyID"></span></strong> (แสดงครั้งเดียว เก็บไว้ทันที)</p><pre class="code" id="newKeyToken"></pre><div class="toolbar"><button id="copyKey" type="button">คัดลอก</button></div></div>
+</section>
+{{end}}
+
+{{define "console"}}
+<section class="console-page">
+<div class="vm-head"><div class="card-head"><h2>คอนโซล RCON</h2><p class="hint">ส่งคำสั่ง Minecraft เข้า server ที่รันอยู่ผ่าน RCON (เฉพาะ 127.0.0.1 บน VM) · บันทึกชื่อคำสั่งใน audit</p></div></div>
+<div class="toolbar"><label>Server <select id="node"></select></label></div>
+<div class="toolbar quick" id="rconQuick"><button type="button" data-cmd="list">list</button><button type="button" data-cmd="whitelist list">whitelist list</button><button type="button" data-cmd="save-all">save-all</button><button type="button" data-cmd="time query daytime">เวลาในเกม</button><button type="button" data-cmd="say ">say…</button></div>
+<pre id="rconLog" class="code rcon-log" aria-live="polite"></pre>
+<form id="rconForm" class="toolbar"><label class="grow">คำสั่ง (↑/↓ เรียกคำสั่งก่อนหน้า) <input id="rconInput" autocomplete="off" spellcheck="false" placeholder="เช่น say สวัสดีทุกคน" maxlength="1000" required></label><button id="rconSend" class="primary">ส่ง</button></form>
+</section>
+<section>
+<div class="card-head"><h2>ส่งผ่าน API</h2><p class="hint">สร้าง API key ที่มี scope <code>rcon:execute</code> (จำกัด node และคำสั่งได้) ที่หน้า API keys</p></div>
+<pre class="code" id="rconCurl"></pre>
 </section>
 {{end}}
 

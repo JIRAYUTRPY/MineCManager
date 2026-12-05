@@ -211,3 +211,11 @@ func TestConfigEditorMasksRCONPassword(t *testing.T) {
 	}
 }
 func maskString(s string) string { return string(maskSecrets("server.properties", []byte(s))) }
+func TestEULAIsAnEditableConfig(t *testing.T) {
+	if !configPath("eula.txt") {
+		t.Fatal("eula.txt not editable")
+	}
+	if validateConfig("eula.txt", []byte("#c\neula=true\n")) != nil || validateConfig("eula.txt", []byte("eula=yes\n")) == nil {
+		t.Fatal("eula.txt validation")
+	}
+}

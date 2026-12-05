@@ -177,6 +177,42 @@ const { chromium } = require('playwright');
     const added = await page.request.post(base + '/v1/nodes/game-survival/whitelist', { data: { players: ['Notch'] }, headers: { 'X-MCM-Request': '1' } });
     const addedBody = await added.json();
     if (added.status() !== 200 || addedBody.applied !== 'live' || !addedBody.players.some((p) => p.name === 'Notch')) throw Error('Whitelist API: ' + JSON.stringify(addedBody));
+    // RCON console, opened from the server's row menu.
+    await page.goto(base + '/fleet/minecraft');
+    await rowMenu.locator('summary').click();
+    await rowMenu.locator('button', { hasText: 'คอนโซล RCON' }).click();
+    await page.waitForURL(/\/nodes\/console\?node=game-survival/);
+    await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
+    await page.locator('#rconQuick button', { hasText: 'list' }).first().click();
+    await page.waitForFunction(() => document.querySelector('#rconLog')?.textContent.includes('There are 0 of a max of 20 players online'));
+    await page.locator('#rconInput').fill('/say hello');
+    await page.locator('#rconInput').press('Enter');
+    await page.waitForFunction(() => document.querySelector('#rconLog')?.textContent.includes('> /say hello'));
+    await page.locator('#rconInput').press('ArrowUp');
+    if ((await page.locator('#rconInput').inputValue()) !== '/say hello') throw Error('Console history');
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/console.png', fullPage: true });
+    // API keys: a bot key limited to one node, whitelist writes and two RCON commands.
+    await page.goto(base + '/admin/keys');
+    await page.waitForFunction(() => document.querySelector('#keyRows')?.textContent.includes('bootstrap'));
+    await page.locator('#keyID').fill('discord-bot');
+    await page.locator('#keyScopes input[value="whitelist:write"]').check();
+    await page.locator('#keyScopes input[value="rcon:execute"]').check();
+    await page.locator('#keyAllNodes').uncheck();
+    await page.locator('#keyNodes input[value="game-survival"]').check();
+    await page.locator('#rconCommands').fill('list, say');
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/keys.png', fullPage: true });
+    await page.locator('#createKey').click();
+    await page.waitForFunction(() => document.querySelector('#newKeyToken')?.textContent.length >= 32);
+    await page.waitForFunction(() => document.querySelector('#keyRows')?.textContent.includes('list, say'));
+    const bot = { Authorization: 'Bearer ' + (await page.locator('#newKeyToken').textContent()) };
+    const listed = await page.request.post(base + '/v1/nodes/game-survival/rcon', { data: { command: 'list' }, headers: bot });
+    if (listed.status() !== 200 || !(await listed.json()).output.includes('players online')) throw Error('RCON API: ' + listed.status() + ' ' + (await listed.text()));
+    const opped = await page.request.post(base + '/v1/nodes/game-survival/rcon', { data: { command: 'op someone' }, headers: bot });
+    if (opped.status() !== 403) throw Error('RCON command outside the key limit returned ' + opped.status());
+    const botAdd = await page.request.post(base + '/v1/nodes/game-survival/whitelist', { data: { players: ['jeb_'] }, headers: bot });
+    if (botAdd.status() !== 200) throw Error('Bot whitelist add returned ' + botAdd.status());
+    const botFleet = await page.request.get(base + '/v1/fleet/status', { headers: bot });
+    if (botFleet.status() !== 403) throw Error('Bot key reached the Fleet API');
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
@@ -248,7 +284,7 @@ const { chromium } = require('playwright');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
     // Every main page fits each width without sideways scrolling. MCM_SHOTS=<dir> also saves
     // a screenshot per page and width for design review.
-    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['whitelist', '/nodes/whitelist?node=game-survival'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
+    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['whitelist', '/nodes/whitelist?node=game-survival'], ['console', '/nodes/console?node=game-survival'], ['keys', '/admin/keys'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
     const widths = process.env.MCM_SHOTS ? [1920, 1280, 1024, 768, 390] : [1280, 768, 390];
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });

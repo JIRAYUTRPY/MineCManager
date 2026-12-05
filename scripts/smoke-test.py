@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='mcm-smoke-') as td:
         call('nodes/local/paper/players/'+player+'/inventory/0','PUT',{'material':'DIAMOND','amount':2},{'If-Match':'"'+inv['slots'][0]['sha256']+'"'})
         assert call('nodes/local/paper/players/'+player+'/inventory')['slots'][0]['material']=='DIAMOND'
         before=call('nodes/local/config?path=server.properties')
-        call('nodes/local/config?path=server.properties','PUT',b'motd=after\n',{'If-Match':'"'+before['sha256']+'"'})
+        call('nodes/local/config?path=server.properties','PUT',b'motd=after\n#Minecraft server properties\ndifficulty=easy\ngamemode=survival\nmax-players=20\npvp=true\nonline-mode=true\nwhite-list=false\nview-distance=10\nlevel-seed=\nserver-port=25565\nenable-rcon=true\nrcon.port=35565\nrcon.password=smoke-secret-0123456789abcdefghijklmnop\ncustom-plugin-flag=3\n',{'If-Match':'"'+before['sha256']+'"'})
         snap=call('nodes/local/backups','POST',{})
         (root/'custom-world'/'level.dat').write_bytes(b'changed')
         restored=call('nodes/local/backups/'+snap['id']+'/restore','POST',{'confirm':snap['id']})

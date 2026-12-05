@@ -1264,6 +1264,92 @@ td button.ghost {
   }
 }
 
+/* Config page: key=value files as a form, grouped. */
+.props-form fieldset {
+  margin: 0 0 var(--s4);
+  padding: 0;
+  border: 0;
+}
+.props-form legend {
+  margin-bottom: var(--s2);
+  color: var(--text-2);
+  font-weight: 650;
+}
+.props-form .grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  align-items: end;
+}
+.props-form label.check {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+}
+.props-form label.managed {
+  opacity: 0.6;
+}
+
+/* API key form */
+.scope-picker {
+  margin: 0 0 var(--s4);
+  padding: 0;
+  border: 0;
+}
+.scope-picker legend {
+  margin-bottom: var(--s2);
+  font-weight: 650;
+}
+.scope-picker .grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: var(--s2) var(--s4);
+}
+.scope-group {
+  margin: var(--s3) 0 var(--s1);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.scope-picker label.check code {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+tr.muted td {
+  color: var(--text-3);
+}
+#newKeyToken {
+  user-select: all;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* RCON console */
+.rcon-log {
+  min-height: 240px;
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre.code.rcon-log:empty {
+  display: block;
+}
+.rcon-log:empty::before {
+  content: 'ผลลัพธ์ของคำสั่งจะแสดงที่นี่';
+  color: var(--text-3);
+}
+.rcon-cmd {
+  color: var(--accent);
+}
+.rcon-err {
+  color: var(--warn);
+}
+.toolbar.quick button {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: var(--fs-s);
+}
+
 /* Whitelist */
 .toolbar label.grow {
   flex: 1 1 280px;

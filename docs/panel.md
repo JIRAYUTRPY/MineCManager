@@ -15,6 +15,7 @@ Open the Panel through a loopback SSH tunnel or HTTPS reverse proxy. On the firs
 | backups:read / backups:write / backups:restore | Discovery/list / create / verified restore |
 | players:read / inventory:read / inventory:write / resources:read | Paper online players / inventory inspection / guarded slot replacement / live aggregates |
 | whitelist:read / whitelist:write | Fleet servers' whitelist (`/v1/nodes/{node}/whitelist`): read, add real Minecraft accounts (Mojang-verified) and remove; respects node restrictions |
+| rcon:execute | One console command over loopback RCON on a Fleet server (`/v1/nodes/{node}/rcon`); keys may limit commands with `rcon_commands` (first word) and nodes |
 | admin:fleet | Fleet VM and cloud administration |
 | users:manage | Human account and role administration in the browser |
 | admin:keys | List key metadata, issue, revoke |

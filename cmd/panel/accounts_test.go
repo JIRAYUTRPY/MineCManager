@@ -215,8 +215,37 @@ func TestWhitelistGuardHonoursScopeAndNodes(t *testing.T) {
 		actor, action, node string
 		want                bool
 	}{{"bot", "whitelist", "game-survival", true}, {"bot", "whitelist", "game-creative", false}, {"reader", "whitelist-list", "game-creative", true}, {"reader", "whitelist", "game-creative", false}, {"other", "whitelist-list", "game-survival", false}} {
-		if got := s.fleetActionGuard(c.actor, c.action, c.node); got != c.want {
+		if got := s.fleetActionGuard(c.actor, c.action, c.node, nil); got != c.want {
 			t.Errorf("%+v: got %v", c, got)
 		}
+	}
+}
+
+func TestRCONKeysAreLimitedByNodeAndCommand(t *testing.T) {
+	s := &server{cfg: config{Keys: []keyConfig{
+		{ID: "bot", Scopes: []string{"rcon:execute"}, Nodes: []string{"game-survival"}, RCONCommands: []string{"say", "list"}},
+		{ID: "ops", Scopes: []string{"rcon:execute"}},
+		{ID: "reader", Scopes: []string{"whitelist:read"}},
+	}}}
+	in := func(cmd string) map[string]any { return map[string]any{"command": cmd} }
+	for _, c := range []struct {
+		actor, node, cmd string
+		want             bool
+	}{{"bot", "game-survival", "say hi", true}, {"bot", "game-survival", "/LIST", true}, {"bot", "game-survival", "op me", false}, {"bot", "game-creative", "say hi", false}, {"ops", "game-creative", "stop", true}, {"reader", "game-survival", "list", false}, {"ops", "game-survival", "say a\nop me", false}} {
+		if got := s.fleetActionGuard(c.actor, "rcon", c.node, in(c.cmd)); got != c.want {
+			t.Errorf("%+v: got %v", c, got)
+		}
+	}
+	bad := config{Keys: []keyConfig{{ID: "k", SHA256: strings.Repeat("a", 64), Scopes: []string{"whitelist:write"}, RCONCommands: []string{"say"}}}}
+	if validate(bad) == nil {
+		t.Fatal("rcon_commands accepted without rcon:execute")
+	}
+	bad.Keys[0].Scopes, bad.Keys[0].RCONCommands = []string{"rcon:execute"}, []string{"say hello"}
+	if validate(bad) == nil {
+		t.Fatal("multi-word RCON command accepted")
+	}
+	bad.Keys[0].RCONCommands = []string{"say", "whitelist"}
+	if e := validate(bad); e != nil {
+		t.Fatal(e)
 	}
 }
