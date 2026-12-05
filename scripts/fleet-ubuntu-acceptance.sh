@@ -14,7 +14,9 @@ cleanup() {
   if [[ -n $panel_pid ]]; then kill "$panel_pid" 2>/dev/null || true; fi
   if [[ -s "$workdir/sshd.pid" ]]; then sudo kill "$(cat "$workdir/sshd.pid")" 2>/dev/null || true; fi
   sudo systemctl stop "$unit" 2>/dev/null || true
-  sudo rm -f "/run/systemd/system/$unit"
+  sudo systemctl disable --now mcm-vm-agent.service 2>/dev/null || true
+  sudo rm -rf "/run/systemd/system/$unit" "/etc/systemd/system/$unit.d" /etc/systemd/system/mcm-vm-agent.service \
+    /opt/minecmanager-agent /etc/mcm-agent
   sudo systemctl daemon-reload
   rm -rf -- "$workdir"
 }
@@ -81,7 +83,14 @@ export MCM_VAULT_KEY_FILE="$workdir/data/vault.key"
 export MCM_AUDIT_PATH="$workdir/data/audit.jsonl"
 export MCM_FLEET_VAULT="$workdir/data/fleet.vault"
 export MCM_PANEL_LISTEN=127.0.0.1:39080
+# Every VM operation after enrollment runs through mcm-vm-agent. The agent runs on this same
+# machine, so it dials the Panel's agent endpoint directly instead of through an SSH tunnel.
+export MCM_AGENT_BUNDLE="$workdir/bundle"
+export MCM_AGENT_LISTEN=127.0.0.1:39811
+export MCM_AGENT_URL="https://$MCM_AGENT_LISTEN"
 go build -o "$workdir/panel" ./cmd/panel
+mkdir -p "$MCM_AGENT_BUNDLE"
+CGO_ENABLED=0 go build -ldflags "-X main.version=ci" -o "$MCM_AGENT_BUNDLE/mcm-vm-agent-linux-$(go env GOARCH)" ./cmd/vm-agent
 "$workdir/panel" init
 "$workdir/panel" > "$workdir/panel.log" 2>&1 &
 panel_pid=$!
