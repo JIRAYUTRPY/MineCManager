@@ -113,6 +113,11 @@ const { chromium } = require('playwright');
     const rowMenu = page.locator('#serverRows details.menu');
     await rowMenu.locator('summary').click();
     if (await rowMenu.locator('button', { hasText: 'เริ่ม' }).isEnabled()) throw Error('Start enabled on a running server');
+    // The list stays the size of its items (a fixed list once took 100% of the viewport).
+    await rowMenu.locator('[role=menu][style*="fixed"]').waitFor();
+    const listBox = await rowMenu.locator('[role=menu]').boundingBox();
+    if (listBox.width > 320 || listBox.height > 420) throw Error('Row menu too large: ' + JSON.stringify(listBox));
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/row-menu.png' });
     await page.keyboard.press('Escape');
     if (await rowMenu.evaluate((d) => d.open)) throw Error('Row menu stayed open after Esc');
     // Migrate (from the row menu): only the current release and newer; the typed server ID confirms it.
@@ -213,6 +218,15 @@ const { chromium } = require('playwright');
         await page.waitForLoadState('load');
         await page.waitForTimeout(process.env.MCM_SHOTS ? 800 : 300); // live streams never go idle
         if (name === 'hosts') await page.locator('#hosts > details > summary').click();
+        // Every dropdown on the page opens within the viewport and at a menu's size.
+        for (const summary of await page.locator('details.menu:visible > summary').all()) {
+          await summary.click();
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const box = await summary.locator('xpath=..').locator('[role=menu]').boundingBox();
+          if (box && (box.width > 320 || box.height > 420 || box.x < 0 || box.x + box.width > width))
+            throw Error(name + ' ' + width + 'px: dropdown ' + JSON.stringify(box));
+          await page.keyboard.press('Escape');
+        }
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         if (over > 0) throw Error(name + ' overflows ' + width + 'px by ' + over + 'px');
         if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/' + name + '-' + width + '.png', fullPage: true });
