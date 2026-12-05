@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -640,7 +641,7 @@ func main() {
 		go s.fleet.Run(context.Background())
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/", s.handle)
+	mux.Handle("/v1/", noGatewayStatus(http.HandlerFunc(s.handle)))
 	mux.HandleFunc("/", s.ui)
 	// The tunnel listener takes traffic only from cloudflared, so it may trust Cf-Connecting-Ip
 	// for the login limiter and audit; the main listener never does.
@@ -659,6 +660,35 @@ func main() {
 	}
 	log.Printf("MineCManager Panel %s listening on %s", version, listen)
 	log.Fatal((&http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 120 * time.Second, WriteTimeout: 11 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}).ListenAndServe())
+}
+
+// noGatewayStatus sends the Panel's 502 and 504 answers (VM, agent or Paper bridge failures) as
+// 503 with an X-MCM-Upstream-Status header. Cloudflare's proxy replaces an origin's 502/504 with its
+// own HTML error page, which would hide the Panel's explanation from the UI and API clients.
+func noGatewayStatus(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&gatewayWriter{ResponseWriter: w}, r)
+	})
+}
+
+type gatewayWriter struct{ http.ResponseWriter }
+
+func (g *gatewayWriter) WriteHeader(status int) {
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout {
+		g.Header().Set("X-MCM-Upstream-Status", strconv.Itoa(status))
+		status = http.StatusServiceUnavailable
+	}
+	g.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer (stream deadlines).
+func (g *gatewayWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+// Flush keeps server-sent event streams (live logs, status) working through the wrapper.
+func (g *gatewayWriter) Flush() {
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // viaTunnel replaces the peer address (the cloudflared container) with the visitor's IP.

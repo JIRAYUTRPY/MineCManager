@@ -404,7 +404,7 @@ func TestFleetBrowser(t *testing.T) {
 	runner.ctx = ctx
 	go s.fleet.Run(ctx)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/", s.handle)
+	mux.Handle("/v1/", noGatewayStatus(http.HandlerFunc(s.handle)))
 	mux.HandleFunc("/", s.ui)
 	httpServer := httptest.NewServer(mux)
 	defer httpServer.Close()

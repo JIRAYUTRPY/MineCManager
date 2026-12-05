@@ -3,9 +3,11 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,5 +78,20 @@ func TestRankKeysAreLimitedByGroup(t *testing.T) {
 	bad.Keys[0].Scopes, bad.Keys[0].RankGroups = []string{"ranks:write"}, []string{"VIP"}
 	if validate(bad) == nil {
 		t.Fatal("upper-case group accepted")
+	}
+}
+
+// Behind Cloudflare an origin 502/504 becomes Cloudflare's HTML page, so the Panel sends 503.
+func TestGatewayStatusesBecome503(t *testing.T) {
+	for status, want := range map[int]int{502: 503, 504: 503, 503: 503, 500: 500, 200: 200} {
+		h := noGatewayStatus(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "agent unavailable", status) }))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/nodes/x/status", nil))
+		if w.Code != want || !strings.Contains(w.Body.String(), "agent unavailable") {
+			t.Errorf("%d: got %d %q", status, w.Code, w.Body)
+		}
+		if up := w.Header().Get("X-MCM-Upstream-Status"); (status == 502 || status == 504) != (up == strconv.Itoa(status)) {
+			t.Errorf("%d: upstream header %q", status, up)
+		}
 	}
 }

@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: MineCManager VM Control Plane
   version: 0.2.0
-  description: Panel API. Service keys support scopes and optional node restrictions. Human sessions use role scopes. All cookie-authenticated mutations require same origin and the X-MCM-Request header with value "1". Mutations
+  description: Panel API. Upstream failures (VM, agent, Paper bridge) that the endpoints below list as 502 or 504 are sent as 503 with header X-MCM-Upstream-Status set to the original code, because Cloudflare replaces an origin 502/504 with its own HTML page. Service keys support scopes and optional node restrictions. Human sessions use role scopes. All cookie-authenticated mutations require same origin and the X-MCM-Request header with value "1". Mutations
     require durable audit intent. Agent shares the node suffix routes and uses its
     separate bearer token; remote agents require mTLS. Unknown mutation outcomes must
     be inspected before retry.

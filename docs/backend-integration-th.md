@@ -61,7 +61,7 @@ GET  /v1/nodes/game-survival/ranks/Notch  → {"groups": ["vip"], ...}
 
 # Inventory (ผู้เล่นต้องออนไลน์ และต้องมี Paper bridge): อ่านก่อน แล้วเขียนด้วย If-Match
 GET  /v1/nodes/game-survival/paper/players/<uuid>/inventory                → slots + sha256
-PUT  /v1/nodes/game-survival/paper/players/<uuid>/inventory/3  If-Match:"<sha256>"  {"material": "DIAMOND", "amount": 2}
+PUT  /v1/nodes/game-survival/paper/players/<uuid>/inventory/3  If-Match:"<sha256 ของ slot 3>"  {"material": "DIAMOND", "amount": 2}
 
 # Whitelist (บัญชีแท้เท่านั้น)
 POST /v1/nodes/game-survival/whitelist     {"players": ["Notch"]}
@@ -76,10 +76,12 @@ POST /v1/nodes/game-survival/whitelist     {"players": ["Notch"]}
 | 200 | สำเร็จ | |
 | 202 | VM ยังทำไม่เสร็จใน 60 วินาที | ลองใหม่ภายหลัง หรืออ่านสถานะใหม่ |
 | 403 | key ไม่มี scope, ผิด node, ผิด IP หรือกลุ่ม/คำสั่งอยู่นอกที่อนุญาต | อย่าลองซ้ำ ให้ตรวจการตั้งค่า key |
-| 409 | ผู้เล่นออฟไลน์ (inventory) หรือ VM agent ไม่ได้ต่ออยู่ | แจ้งผู้ใช้ |
-| 412 | inventory เปลี่ยนระหว่างอ่านกับเขียน | อ่านใหม่แล้วเขียนอีกครั้ง |
+| 404 | ผู้เล่นออฟไลน์ (inventory) | แจ้งว่าต้องออนไลน์อยู่ในเกม |
+| 409 | VM agent ไม่ได้ต่ออยู่ | แจ้งว่า server ไม่พร้อม |
+| 412 | slot เปลี่ยนระหว่างอ่านกับเขียน | อ่านใหม่แล้วเขียนอีกครั้ง |
 | 422 | บัญชี Minecraft ไม่มีจริง, server หยุดอยู่, RCON ยังไม่พร้อม หรือไม่มี LuckPerms | แจ้งผู้ใช้หรือแอดมิน |
 | 429 | คิวงานของ Panel เต็ม (สูงสุด 100 งาน) | รอแล้วลองใหม่ และทำคิวหรือ rate limit ฝั่ง backend |
+| 503 | Panel ต่อ VM, agent หรือ Paper bridge ไม่ได้ (header `X-MCM-Upstream-Status` บอกโค้ดเดิม 502/504) | แสดงข้อความจาก body และอย่าลองซ้ำการเขียนอัตโนมัติ |
 
 ## Rank ต้องมีอะไรบน server
 
