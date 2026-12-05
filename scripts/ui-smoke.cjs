@@ -33,6 +33,19 @@ const { authenticate, logout, owner } = require('./browser-account.cjs');
     await go('/nodes');
     await page.locator('[data-action="status"]').click();
     await output('inactive');
+    // An HTML error page from Cloudflare (or a dropped connection) shows one line, not the page.
+    const statusURL = '**/v1/nodes/local/status';
+    await page.route(statusURL, (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<!DOCTYPE html><html><head><title>example.com | 502: Bad gateway</title></head><body>Cloudflare Ray ID</body></html>' }));
+    await page.locator('[data-action="status"]').click();
+    await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.startsWith('Panel ไม่ตอบ (จาก Cloudflare) · 502'));
+    if ((await page.locator('#modal p').textContent()).includes('<')) throw Error('HTML shown in the error');
+    await page.locator('#modal [value="ok"]').click();
+    await page.unroute(statusURL);
+    await page.route(statusURL, (route) => route.abort('connectionrefused'));
+    await page.locator('[data-action="status"]').click();
+    await page.waitForFunction(() => document.querySelector('#modal[open][data-kind="error"] p')?.textContent.startsWith('เชื่อมต่อ Panel ไม่ได้'));
+    await page.locator('#modal [value="ok"]').click();
+    await page.unroute(statusURL);
     await go('/nodes/config');
     // server.properties opens as a form by itself; each field rewrites only its own line.
     await page.waitForFunction(() => document.querySelector('#propsForm:not([hidden]) input[data-line]')?.value === 'after');

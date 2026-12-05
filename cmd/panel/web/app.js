@@ -87,6 +87,20 @@ window.Panel = (() => {
   };
   const bind = (id, fn) => $(id)?.addEventListener('click', run(fn));
 
+  // An error answered with an HTML page comes from in front of the Panel (Cloudflare, a reverse
+  // proxy): say what it means in one line instead of showing the page.
+  const isPage = (response, raw) => /text\/html/i.test(response.headers.get('Content-Type') || '') || /^\s*<(!doctype|html)/i.test(raw);
+  function pageError(status, raw) {
+    const cloudflare = /cloudflare/i.test(raw);
+    const via = cloudflare ? ' (จาก Cloudflare)' : '';
+    if ([502, 503, 504, 520, 521, 522, 523, 530].includes(status) || /error 10\d\d/i.test(raw))
+      return 'Panel ไม่ตอบ' + via + ' · ' + status + ': Panel อาจกำลังรีสตาร์ตหรือดับอยู่ ลองใหม่อีกสักครู่ ถ้ายังไม่หายให้ตรวจว่า Panel และ tunnel ทำงานอยู่';
+    if (status === 524) return 'Panel ตอบช้าเกิน 100 วินาที' + via + ' · 524: งานอาจยังทำต่ออยู่ ตรวจผลที่หน้างานล่าสุดก่อนลองใหม่';
+    if (status === 403 && cloudflare) return 'Cloudflare ปฏิเสธคำขอ · 403: ตรวจ Cloudflare Access หรือ WAF ของโดเมนนี้';
+    if (status === 429) return 'ส่งคำขอถี่เกินไป' + via + ' · 429: รอสักครู่แล้วลองใหม่';
+    const title = /<title>([^<]{1,120})<\/title>/i.exec(raw)?.[1]?.trim();
+    return 'เกิดข้อผิดพลาด' + via + ' · ' + status + (title ? ': ' + title : '');
+  }
   async function api(path, method = 'GET', body, headers = {}) {
     const options = {
       method,
@@ -103,8 +117,14 @@ window.Panel = (() => {
       }
     }
     if (path.startsWith('/v1/me/preferences/')) options.keepalive = true;
-    const response = await fetch(path, options),
-      raw = await response.text();
+    let response;
+    try {
+      response = await fetch(path, options);
+    } catch {
+      throw Error('เชื่อมต่อ Panel ไม่ได้: ตรวจอินเทอร์เน็ตหรือรอให้ Panel กลับมา แล้วลองใหม่');
+    }
+    const raw = await response.text();
+    if (!response.ok && isPage(response, raw)) throw Error(pageError(response.status, raw));
     if (!response.ok) {
       if (response.status === 401 && page !== 'login' && page !== 'setup')
         location.assign('/login?next=' + encodeURIComponent(location.pathname));
