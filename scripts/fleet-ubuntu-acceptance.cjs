@@ -21,9 +21,9 @@ async function acceptance(page, dir, server) {
     assert.ok(response.ok(), method + ' ' + route + ' returned ' + response.status());
     return response.json();
   }
-  async function job(action, input) {
+  async function job(action, input, timeout = 45000) {
     const created = await fleet('POST', 'jobs', {host, action, input});
-    const deadline = Date.now() + 45000;
+    const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const state = await fleet('GET', 'jobs/' + created.id);
       if (state.status === 'succeeded') return state.result;
@@ -80,6 +80,15 @@ async function acceptance(page, dir, server) {
   assert.equal(Object.hasOwn(hosts[0], 'private_key'), false);
   assert.equal(fs.readFileSync(path.join(dir, 'data/fleet.vault')).includes(key), false);
   console.log('PASS browser enrollment, host key, rejected credential, test-only and real VM metrics');
+
+  // Without an agent the Panel refuses VM jobs; install it over SSH, then everything uses it.
+  const refused = await page.request.fetch(base + '/v1/fleet/jobs', {method: 'POST', data: {host, action: 'servers', input: {}}, headers: {Authorization: 'Bearer ' + token}});
+  assert.equal(refused.status(), 409);
+  const installed = await job('vm-agent-install', {}, 120000);
+  assert.equal(installed.agent, 'started');
+  const status = await fleet('GET', 'status');
+  assert.ok(status.some(s => s.host.id === host && s.agent?.connected && s.agent.version === 'ci'), JSON.stringify(status));
+  console.log('PASS mcm-vm-agent installed over SSH (root systemd unit) and connected with mutual TLS');
 
   const service = 'mcm-' + server + '.service';
   const serviceJob = verb => job('service', {service, verb, confirm: service});

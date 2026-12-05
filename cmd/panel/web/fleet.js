@@ -41,8 +41,8 @@ function renderJobs() {
         l = document.createElement('button');
       b.textContent = 'ดู';
       b.onclick = run(async () => show(await api('jobs/' + j.id)));
-      l.textContent = 'Console';
-      l.onclick = () => follow(j.id, (j.host || 'Panel') + ' / ' + j.action);
+      l.textContent = 'ดู log';
+      l.onclick = () => follow(j.id, (j.host || 'Panel') + ' / ' + j.action, undefined, true);
       td.append(b, ' ', l);
       tr.append(td);
       return tr;
@@ -330,74 +330,78 @@ bind('deploy', async () => {
   );
   pickAfterUpdate = sid;
 });
-document.querySelectorAll('[data-verb]').forEach(
-  (b) =>
-    (b.onclick = run(async () => {
-      const verb = b.dataset.verb;
-      if (!['logs', 'status'].includes(verb) && !(await Panel.ask(verb + ' ' + v('service') + '?'))) return;
-      return job('service', { service: v('service'), verb, confirm: v('service') }, true);
-    }))
-);
 // Live view of the selected VM: its agent, metrics and installed servers, pushed by the Panel
 // as the agent reports them. Until a VM has a connected agent, every VM action is disabled.
 let statusByHost = {},
-  pickAfterUpdate = '';
+  pickAfterUpdate = '',
+  serverList = [];
 const serverUnit = (sid) => 'mcm-' + sid + '.service';
-function pickServer(sid) {
-  $('service').value = serverUnit(sid);
-  for (const tr of $('serverRows').children) tr.setAttribute('aria-selected', String(tr.dataset.server === sid));
-  renderMigrate();
+const verbText = { start: 'เริ่ม', restart: 'รีสตาร์ต', stop: 'หยุด', status: 'สถานะ' };
+// serverAction runs a service verb on one server of the selected VM, after confirmation.
+async function serverAction(sv, verb) {
+  const unit = serverUnit(sv.server);
+  if (verb !== 'status' && !(await Panel.ask(verbText[verb] + ' ' + sv.server + ' บน ' + v('host') + '?'))) return;
+  return job('service', { service: unit, verb, confirm: unit }, true);
 }
-// Migrate card: follows the picked server. Platform moves mirror remote.py's PLATFORM_MOVES.
-let serverList = [],
-  migrateKey = '';
+// Migrate dialog for one server. Platform moves mirror remote.py's PLATFORM_MOVES.
 const platformMoves = { vanilla: ['vanilla', 'paper', 'purpur'], paper: ['paper', 'purpur'], purpur: ['purpur', 'paper'], fabric: ['fabric'] };
-const pickedServer = () => serverList.find((sv) => serverUnit(sv.server) === v('service'));
-function renderMigrate() {
-  if (!$('migrateCard')) return;
-  const sv = pickedServer(),
-    prev = sv?.previous;
-  $('migrateFrom').textContent = sv ? sv.server + ' ใช้ ' + sv.platform + ' ' + sv.version + (sv.build ? ' (build ' + sv.build + ')' : '') : 'เลือก server จากตารางด้านบน';
-  $('migrateRollback').hidden = !prev;
-  if (prev) $('migrateRollback').textContent = 'ย้อนกลับเป็น ' + prev.platform + ' ' + prev.version;
-  // Rebuild the pickers only when the server or its release changed, so a choice in progress stays.
-  const key = sv ? sv.server + '/' + sv.platform + '/' + sv.version : '';
-  if (key === migrateKey) return;
-  migrateKey = key;
-  const moves = platformMoves[sv?.platform] || [];
-  $('migratePlatform').replaceChildren(...moves.map((p) => new Option(p === sv.platform ? p + ' (เดิม)' : p, p)));
-  if (sv) fillVersions('migrateVersion', sv.platform, sv.version);
+let migrating = null;
+function openMigrate(sv) {
+  migrating = sv;
+  $('migrateFrom').textContent = sv.server + ' ใช้ ' + sv.platform + ' ' + sv.version + (sv.build ? ' (build ' + sv.build + ')' : '');
+  $('migratePlatform').replaceChildren(...(platformMoves[sv.platform] || [sv.platform]).map((p) => new Option(p === sv.platform ? p + ' (เดิม)' : p, p)));
+  fillVersions('migrateVersion', sv.platform, sv.version);
+  $('migrateDialog').showModal();
 }
-$('migratePlatform')?.addEventListener('change', () => {
-  const sv = pickedServer();
-  if (sv) fillVersions('migrateVersion', v('migratePlatform'), sv.version);
-});
+$('migratePlatform')?.addEventListener('change', () => migrating && fillVersions('migrateVersion', v('migratePlatform'), migrating.version));
 bind('migrate', async () => {
-  const sv = pickedServer();
-  if (!sv) throw Error('เลือก server จากตารางก่อน');
+  const sv = migrating;
+  if (!sv || !v('migrateVersion')) return;
   const to = v('migratePlatform') + ' ' + v('migrateVersion');
   const msg = 'เปลี่ยน ' + sv.server + ' จาก ' + sv.platform + ' ' + sv.version + ' เป็น ' + to + '\nระบบจะสำรองทั้ง server ก่อน และหยุด server ระหว่างเปลี่ยน\nพิมพ์ Server ID เพื่อยืนยัน';
+  const input = { server: sv.server, platform: v('migratePlatform'), version: v('migrateVersion'), confirm: sv.server };
+  $('migrateDialog').close();
   if ((await Panel.askText(msg)) !== sv.server) return;
-  await job('migrate', { server: sv.server, platform: v('migratePlatform'), version: v('migrateVersion'), confirm: sv.server }, true);
+  await job('migrate', input, true);
 });
-bind('migrateRollback', async () => {
-  const sv = pickedServer(),
-    prev = sv?.previous;
-  if (!prev) return;
+async function rollback(sv) {
+  const prev = sv.previous;
   const msg = 'ย้อน ' + sv.server + ' กลับเป็น ' + prev.platform + ' ' + prev.version + ' ด้วย backup ' + prev.backup + '\nสิ่งที่เกิดหลัง migrate (เช่น สิ่งก่อสร้างใหม่) จะไม่อยู่ใน world ที่กู้คืน แต่ระบบเก็บ server ที่ migrate แล้วไว้ให้\nพิมพ์ Server ID เพื่อยืนยัน';
   if ((await Panel.askText(msg)) !== sv.server) return;
   await job('migrate', { server: sv.server, rollback: true, confirm: sv.server }, true);
-});
+}
+// Rows are rebuilt only when their data changed, and never under an open row menu: the redraw
+// waits until the menu closes, so a status push every few seconds cannot close it mid-click.
+let serversKey = '',
+  serversPending = null;
+document.addEventListener(
+  'toggle',
+  (e) => {
+    if (serversPending && e.target.matches?.('#serverRows details.menu') && !e.target.open) {
+      const st = serversPending;
+      serversPending = null;
+      renderServers(st);
+    }
+  },
+  true
+);
 function renderServers(st) {
   if (!$('serverRows')) return;
   const list = st?.servers || [];
+  const key = JSON.stringify([st?.host?.id, st?.agent?.connected, list, pickAfterUpdate]);
+  if (key === serversKey) return;
+  if ($('serverRows').querySelector('details.menu[open]')) {
+    serversPending = st;
+    return;
+  }
+  serversKey = key;
   serverList = list;
   $('serverRows').replaceChildren(
     ...list.map((sv) => {
       const tr = document.createElement('tr'),
-        pick = document.createElement('button'),
         logs = document.createElement('button');
       tr.dataset.server = sv.server;
+      if (sv.server === pickAfterUpdate) tr.setAttribute('aria-selected', 'true');
       for (const text of [sv.server, sv.platform + ' ' + sv.version, sv.port, sv.ram_mb + ' MiB']) {
         const td = document.createElement('td');
         td.textContent = text;
@@ -407,26 +411,33 @@ function renderServers(st) {
       state.className = 'server-state';
       state.dataset.active = String(sv.active);
       state.textContent = sv.active ? 'รันอยู่' : sv.unit_state === 'activating' ? 'กำลังเริ่ม' : 'หยุดอยู่';
-      pick.type = logs.type = 'button';
-      pick.textContent = 'เลือก';
-      pick.onclick = () => pickServer(sv.server);
+      logs.type = 'button';
       logs.textContent = 'Live log';
       logs.className = 'ghost';
       logs.onclick = () => Panel.tail(st.host.id, sv.server);
+      const actions = document.createElement('span');
+      actions.className = 'row-actions';
+      actions.append(
+        logs,
+        Panel.menu('จัดการ', [
+          { text: 'เริ่ม', onclick: () => serverAction(sv, 'start'), disabled: sv.active },
+          { text: 'รีสตาร์ต', onclick: () => serverAction(sv, 'restart'), disabled: !sv.active },
+          { text: 'หยุด', onclick: () => serverAction(sv, 'stop'), disabled: !sv.active, danger: true },
+          { text: 'สถานะ service', onclick: () => serverAction(sv, 'status') },
+          { text: 'เปลี่ยนเวอร์ชัน…', onclick: () => openMigrate(sv) },
+          sv.previous && { text: 'ย้อนกลับเป็น ' + sv.previous.platform + ' ' + sv.previous.version + '…', onclick: () => rollback(sv), danger: true }
+        ])
+      );
       const td = document.createElement('td');
-      td.append(logs, ' ', pick);
+      td.append(actions);
       tr.append(state, td);
       return tr;
     })
   );
   $('serversEmpty').hidden = !st?.servers_seen || list.length > 0;
   $('serversSeen').textContent = st?.agent?.connected ? 'สดจาก agent' : st?.servers_seen ? 'ข้อมูลเมื่อ ' + new Date(st.servers_seen).toLocaleTimeString() : '';
-  if (pickAfterUpdate && list.some((sv) => sv.server === pickAfterUpdate)) {
-    pickServer(pickAfterUpdate);
-    pickAfterUpdate = '';
-  } else if (list.length && !list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(list[0].server);
-  else if (list.some((sv) => serverUnit(sv.server) === v('service'))) pickServer(v('service').slice(4, -8));
-  else renderMigrate();
+  if (list.some((sv) => sv.server === pickAfterUpdate)) pickAfterUpdate = '';
+  gate();
 }
 function agentBanner() {
   let b = $('agentBanner');
@@ -439,7 +450,7 @@ function agentBanner() {
   return b;
 }
 // Buttons that run on a VM are disabled without a connected agent (the API refuses them too).
-const ungated = '#hosts details.fold button, #agentCard button, #jobConsole button, #modal button, #refreshJobs, .vm-head button';
+const ungated = '#hosts details.fold button, #agentCard button, #jobConsole button, #modal button, #refreshJobs, .vm-head button, #migrateDialog button[value=cancel]';
 function gate() {
   const page = document.body.dataset.page;
   if (!$('host') || ['cloud', 'jobs', 'updates'].includes(page)) return;

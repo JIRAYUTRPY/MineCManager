@@ -233,24 +233,51 @@ window.Panel = (() => {
     live: 'สด',
     ended: 'จบแล้ว'
   };
-  let consoleStop = () => {};
-  function consoleBox(title) {
-    consoleStop();
-    let box = $('jobConsole');
-    if (!box) {
-      box = document.createElement('section');
-      box.id = 'jobConsole';
-      box.className = 'console';
-      box.innerHTML =
-        '<header><h2></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button">ปิด</button></header><pre aria-live="polite"></pre>';
-      box.querySelector('button').onclick = () => {
-        consoleStop();
-        box.hidden = true;
-      };
-      const anchor = document.querySelector('main > .output');
-      anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
+  // Log views. Jobs started from a button stream into the console docked on the right; a log the
+  // person asks to see (a server's live log, a past job) opens in the log modal instead.
+  let consoleStop = () => {},
+    modalStop = () => {};
+  function logModal() {
+    let d = $('logModal');
+    if (d) return d;
+    d = document.createElement('dialog');
+    d.id = 'logModal';
+    d.className = 'console';
+    d.setAttribute('aria-labelledby', 'logModalTitle');
+    d.innerHTML =
+      '<header><h2 id="logModalTitle"></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button" data-copy class="ghost">คัดลอก</button><button type="button" data-close aria-label="ปิด">ปิด</button></header><pre tabindex="0" aria-live="polite"></pre>';
+    d.querySelector('[data-close]').onclick = () => d.close();
+    d.querySelector('[data-copy]').onclick = () => navigator.clipboard?.writeText(d.querySelector('pre').textContent).then(() => message('คัดลอก log แล้ว'));
+    // Closing (button, Esc or a click on the backdrop) stops the stream.
+    d.addEventListener('close', () => modalStop());
+    d.addEventListener('click', (e) => e.target === d && d.close());
+    document.body.append(d);
+    return d;
+  }
+  function consoleBox(title, modal = false) {
+    let box;
+    if (modal) {
+      modalStop();
+      box = logModal();
+      if (!box.open) box.showModal();
+    } else {
+      consoleStop();
+      box = $('jobConsole');
+      if (!box) {
+        box = document.createElement('section');
+        box.id = 'jobConsole';
+        box.className = 'console';
+        box.innerHTML =
+          '<header><h2></h2><span class="state"></span><label><input type="checkbox" checked> เลื่อนตาม</label><button type="button">ปิด</button></header><pre aria-live="polite"></pre>';
+        box.querySelector('button').onclick = () => {
+          consoleStop();
+          box.hidden = true;
+        };
+        const anchor = document.querySelector('main > .output');
+        anchor ? anchor.before(box) : document.querySelector('main')?.append(box);
+      }
+      box.hidden = false;
     }
-    box.hidden = false;
     box.querySelector('h2').textContent = title;
     box.querySelector('pre').replaceChildren();
     const pre = box.querySelector('pre'),
@@ -265,18 +292,22 @@ window.Panel = (() => {
       status(s, label) {
         state.textContent = label || statusText[s] || s;
         state.dataset.status = s;
+      },
+      stopWith(fn) {
+        if (modal) modalStop = fn;
+        else consoleStop = fn;
       }
     };
   }
   const stamp = (t) => '[' + new Date(t).toLocaleTimeString() + '] ';
-  // follow streams a job (or synchronous request) console until it is done.
-  function follow(id, title, settled) {
-    const view = consoleBox(title),
+  // follow streams a job (or synchronous request) console until it is done; modal: in the log modal.
+  function follow(id, title, settled, modal = false) {
+    const view = consoleBox(title, modal),
       source = new EventSource('/v1/fleet/logs/' + encodeURIComponent(id) + '/stream?since=0');
     let done = false,
       seen = 0;
     const stop = () => source.close();
-    consoleStop = stop;
+    view.stopWith(stop);
     source.addEventListener('lines', (e) => {
       const page = JSON.parse(e.data);
       if (page.lines.length && page.lines[0].n > seen) view.append('… ข้าม ' + (page.lines[0].n - seen) + ' บรรทัดเก่า …');
@@ -295,11 +326,11 @@ window.Panel = (() => {
     // A synchronous request that fails before its console opens never reports done.
     settled?.finally(() => setTimeout(() => !done && stop(), 1500));
   }
-  // tail streams a Minecraft server's journal through its VM agent.
+  // tail streams a Minecraft server's journal (last 200 lines, then live) in the log modal.
   function tail(host, server) {
-    const view = consoleBox('Live log · ' + server + ' บน ' + host),
+    const view = consoleBox('Live log · ' + server + ' บน ' + host, true),
       source = new EventSource('/v1/fleet/tail?host=' + encodeURIComponent(host) + '&server=' + encodeURIComponent(server));
-    consoleStop = () => source.close();
+    view.stopWith(() => source.close());
     view.status('live');
     source.addEventListener('line', (e) => view.append(JSON.parse(e.data)));
     source.addEventListener('end', () => {
@@ -323,8 +354,89 @@ window.Panel = (() => {
       });
     });
   }
+  // Dropdown menus (<details class="menu">): one open at a time, closed by a pick, an outside
+  // click or Esc. Inside a scrolling table the list is positioned on the viewport, so the table's
+  // overflow never clips it; it opens upwards when there is no room below.
+  function placeMenu(m) {
+    const list = m.querySelector('[role=menu]');
+    if (!list || !m.closest('.scroll')) return;
+    const r = m.querySelector('summary').getBoundingClientRect();
+    list.style.position = 'fixed';
+    list.style.left = list.style.top = '0px';
+    const w = list.offsetWidth,
+      h = list.offsetHeight;
+    list.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+    list.style.top = (r.bottom + 6 + h > innerHeight && r.top - 6 - h > 0 ? r.top - 6 - h : r.bottom + 6) + 'px';
+  }
+  document.addEventListener(
+    'toggle',
+    (e) => {
+      const m = e.target;
+      if (!m.matches?.('details.menu') || !m.open) return;
+      for (const other of document.querySelectorAll('details.menu[open]')) if (other !== m) other.open = false;
+      placeMenu(m);
+    },
+    true
+  );
+  document.addEventListener('click', (e) => {
+    for (const m of document.querySelectorAll('details.menu[open]'))
+      if (!m.contains(e.target) || e.target.closest('[role=menuitem]')) m.open = false;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') for (const m of document.querySelectorAll('details.menu[open]')) m.open = false;
+  });
+  // A page scroll would leave a viewport-positioned list behind; close it instead.
+  addEventListener('scroll', (e) => {
+    if (e.target.closest?.('[role=menu]')) return;
+    for (const m of document.querySelectorAll('.scroll details.menu[open]')) m.open = false;
+  }, true);
+  addEventListener('resize', () => {
+    for (const m of document.querySelectorAll('.scroll details.menu[open]')) m.open = false;
+  });
+  // menu builds a row's action menu: items are {text, onclick, disabled, danger} (null skips one).
+  function menu(label, items) {
+    const d = document.createElement('details'),
+      summary = document.createElement('summary'),
+      list = document.createElement('div');
+    d.className = 'menu';
+    summary.textContent = label;
+    list.setAttribute('role', 'menu');
+    for (const it of items.filter(Boolean)) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.textContent = it.text;
+      b.disabled = !!it.disabled;
+      if (it.danger) b.className = 'danger';
+      b.onclick = run(it.onclick);
+      list.append(b);
+    }
+    d.append(summary, list);
+    return d;
+  }
+  // On narrow screens tables stack into cards; each cell shows its column name from the header.
+  function labelCells(table) {
+    const names = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    for (const row of table.tBodies[0]?.rows || [])
+      [...row.cells].forEach((td, i) => {
+        if (names[i] && td.colSpan === 1) td.dataset.label = names[i];
+      });
+  }
+  for (const table of document.querySelectorAll('.scroll > table')) {
+    labelCells(table);
+    if (table.tBodies[0]) new MutationObserver(() => labelCells(table)).observe(table.tBodies[0], { childList: true });
+  }
+  // Phone layout: the sidebar collapses behind a menu button.
+  const navToggle = $('navToggle');
+  if (navToggle) {
+    const aside = navToggle.closest('aside');
+    navToggle.onclick = () => {
+      const open = aside.toggleAttribute('data-open');
+      navToggle.setAttribute('aria-expanded', String(open));
+    };
+  }
   const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
   // Fleet jobs that run on the Panel itself (Cloudflare, storage) rather than on a VM.
   const panelJobs = ['dns', 'r2-list', 'r2-download', 'dns-bind', 'dns-unbind', 'tunnel-setup', 'tunnel-remove', 'panel-dns', 'storage-test'];
-  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, waitJob, statusText, bridgeFits, panelJobs };
+  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
 })();

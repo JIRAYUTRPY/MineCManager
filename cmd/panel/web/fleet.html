@@ -43,36 +43,13 @@
 
 {{define "minecraft"}}
 <section id="minecraft">
-<div class="vm-head"><h2>Minecraft บน VM นี้</h2><small id="serversSeen"></small><button id="refreshServers" type="button" class="ghost">รีเฟรช</button></div>
+<div class="vm-head"><h2>Minecraft บน VM นี้</h2><small id="serversSeen"></small><button id="refreshServers" type="button" class="ghost">รีเฟรช</button><a class="button" href="#install">+ ติดตั้งใหม่</a></div>
 <div class="toolbar">{{template "hostSelect" .}}</div>
 <div class="scroll"><table><thead><tr><th>Server</th><th>Platform / เวอร์ชัน</th><th>Port</th><th>RAM</th><th>สถานะ</th><th></th></tr></thead><tbody id="serverRows"></tbody></table></div>
 <p id="serversEmpty" class="empty" hidden>ยังไม่มี Minecraft server บน VM นี้ ติดตั้งได้ที่ “ติดตั้ง server ใหม่” ด้านล่าง</p>
+<p class="hint">กด <strong>Live log</strong> เพื่อเปิด log สดของ server · <strong>จัดการ</strong> มีเริ่ม / รีสตาร์ต / หยุด / สถานะ และเปลี่ยนเวอร์ชัน · เริ่มและรีสตาร์ตจะรอจน Minecraft ขึ้น Done</p>
 </section>
-<section>
-<div class="card-head"><h2>ควบคุม server</h2><p class="hint">เลือก server จากตารางด้านบนเพื่อกรอก Service ให้อัตโนมัติ · เริ่ม / รีสตาร์ตจะรอจน Minecraft ขึ้น Done</p></div>
-<div class="grid">
-<label>Service <input id="service" value="mcm-survival.service"></label>
-</div>
-<div class="toolbar">
-<button data-verb="status">สถานะ</button>
-<button data-verb="logs">Logs</button>
-<span class="sep"></span>
-<button data-verb="start" class="primary">เริ่ม</button>
-<button data-verb="restart">รีสตาร์ต</button>
-<button data-verb="stop" class="danger">หยุด</button>
-</div>
-</section>
-<section id="migrateCard">
-<div class="card-head"><h2>เปลี่ยนเวอร์ชัน Minecraft</h2><p class="hint">ใช้กับ server ที่เลือกในตาราง · ดาวน์โหลดและตรวจ JAR ใหม่ก่อนหยุด server · สำรองทั้ง server ก่อนเปลี่ยนทุกครั้ง · ถ้า server รันอยู่จะเริ่มใหม่และรอ Done ให้</p></div>
-<p id="migrateFrom" class="hint">เลือก server จากตารางด้านบน</p>
-<div class="grid">
-<label>Platform <select id="migratePlatform"></select></label>
-<label>Minecraft release ใหม่ <select id="migrateVersion"><option value="">เลือก server ก่อน</option></select></label>
-</div>
-<p class="callout warn">ย้อนเวอร์ชันลงไม่ได้ เพราะ Minecraft เปิด world ที่บันทึกด้วยเวอร์ชันใหม่กว่าไม่ได้ · ตรวจว่า plugin/mod ทุกตัวรองรับเวอร์ชันใหม่ · เปลี่ยน platform ได้เฉพาะ Vanilla → Paper/Purpur และ Paper ↔ Purpur</p>
-<div class="toolbar"><button id="migrate" class="primary">เปลี่ยนเวอร์ชัน</button><button id="migrateRollback" class="danger" hidden></button></div>
-</section>
-<section>
+<section id="install">
 <div class="card-head"><h2>ติดตั้ง server ใหม่</h2><p class="hint">ติดตั้งใน /srv/minecmanager/&lt;server-id&gt; · เลือก Java อัตโนมัติ · ไม่เขียนทับ server เดิม</p></div>
 <div class="grid">
 <label>Server ID <input id="serverID" value="survival"></label>
@@ -89,6 +66,17 @@
 <div class="toolbar"><button id="deploy" class="primary">ติดตั้งบน VM ที่เลือก</button></div>
 <p class="hint">หลังติดตั้งเปิด TCP game port ใน firewall ของ VM/Cloud ก่อนเชื่อมต่อ</p>
 </section>
+<dialog id="migrateDialog" class="sheet" aria-labelledby="migrateTitle"><form method="dialog">
+<h2 id="migrateTitle">เปลี่ยนเวอร์ชัน Minecraft</h2>
+<p id="migrateFrom" class="hint"></p>
+<div class="grid">
+<label>Platform <select id="migratePlatform"></select></label>
+<label>Minecraft release ใหม่ <select id="migrateVersion"><option value="">กำลังโหลดรายการ…</option></select></label>
+</div>
+<p class="hint">ดาวน์โหลดและตรวจ JAR ใหม่ก่อนหยุด server · สำรองทั้ง server ก่อนเปลี่ยนทุกครั้ง · ถ้า server รันอยู่จะเริ่มใหม่และรอ Done ให้</p>
+<p class="callout warn">ย้อนเวอร์ชันลงไม่ได้ เพราะ Minecraft เปิด world ที่บันทึกด้วยเวอร์ชันใหม่กว่าไม่ได้ · ตรวจว่า plugin/mod ทุกตัวรองรับเวอร์ชันใหม่ · เปลี่ยน platform ได้เฉพาะ Vanilla → Paper/Purpur และ Paper ↔ Purpur</p>
+<menu><button value="cancel" formnovalidate>ยกเลิก</button><button id="migrate" type="button" class="primary">เปลี่ยนเวอร์ชัน</button></menu>
+</form></dialog>
 {{end}}
 
 {{define "files"}}

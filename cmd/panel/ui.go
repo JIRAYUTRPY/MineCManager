@@ -22,7 +22,7 @@ type panelPage struct{ ID, Path, Title, Group, Scopes, Fields string }
 var pages = []panelPage{
 	{"overview", "/", "ภาพรวม", "Panel", "", ""},
 	{"hosts", "/fleet", "เครื่อง VM", "Fleet", "admin:fleet", "host"},
-	{"minecraft", "/fleet/minecraft", "ติดตั้ง Minecraft", "Fleet", "admin:fleet", "host serverID platform service"},
+	{"minecraft", "/fleet/minecraft", "ติดตั้ง Minecraft", "Fleet", "admin:fleet", "host serverID platform"},
 	{"files", "/fleet/files", "ไฟล์และคำสั่ง OS", "Fleet", "admin:fleet", "host"},
 	{"cloud", "/fleet/hosting", "Hosting", "Fleet", "admin:fleet", "dnsType"},
 	{"backup", "/fleet/backups", "สำรองและกู้คืน VM", "Fleet", "admin:fleet", "host serverID"},

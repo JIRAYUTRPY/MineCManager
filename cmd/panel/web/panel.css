@@ -88,11 +88,21 @@ h3 {
 
 /* Shell: navigation on the left, content on the right. */
 .shell {
+  --side: 248px;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: var(--side) minmax(0, 1fr);
   min-height: 100vh;
   /* the sidebar colour runs the full page height even below the sticky aside */
-  background: linear-gradient(to right, var(--surface-1) 247px, var(--border) 247px 248px, var(--bg) 248px);
+  background: linear-gradient(to right, var(--surface-1) calc(var(--side) - 1px), var(--border) calc(var(--side) - 1px) var(--side), var(--bg) var(--side));
+}
+.aside-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.nav-toggle {
+  display: none;
 }
 aside {
   position: sticky;
@@ -201,8 +211,9 @@ nav {
 }
 main {
   width: 100%;
-  max-width: 1120px;
-  padding: clamp(var(--s5), 4vw, 48px);
+  max-width: 1320px;
+  margin-inline: auto;
+  padding: clamp(var(--s5), 3.5vw, 48px);
   min-width: 0;
 }
 .page-head {
@@ -1017,8 +1028,93 @@ details.output summary h2 {
   background: var(--ok);
 }
 
-/* Narrow screens. */
+/* Log modal: a server's live log or a job's log, opened from a button. */
+#logModal {
+  width: min(1100px, calc(100vw - 32px));
+  height: min(80vh, 900px);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  color: inherit;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+}
+#logModal[open] {
+  display: flex;
+  flex-direction: column;
+}
+#logModal::backdrop {
+  background: rgb(4 6 7 / 0.7);
+  backdrop-filter: blur(2px);
+}
+#logModal pre {
+  flex: 1;
+  max-height: none;
+  overflow: auto;
+}
+
+/* Dialog with a form (e.g. version migration). */
+dialog.sheet {
+  width: min(600px, calc(100vw - 32px));
+  padding: 0;
+  color: inherit;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+}
+dialog.sheet::backdrop {
+  background: rgb(4 6 7 / 0.7);
+  backdrop-filter: blur(2px);
+}
+dialog.sheet form {
+  padding: var(--s5);
+}
+dialog.sheet menu {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin: var(--s4) 0 0;
+  padding: 0;
+}
+
+/* Row action menus in tables: quieter than the page's primary menu. */
+td .menu summary {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--fs-s);
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 600;
+}
+.menu [role='menu'] {
+  min-width: max(100%, 180px);
+  text-align: left;
+}
+.menu [role='menu'] button.danger {
+  color: var(--danger);
+}
+td button.ghost {
+  border: 1px solid var(--border-strong);
+}
+.row-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* Large screens: content stays centred (main has a max width). Tablets: a narrower sidebar. */
 @media (max-width: 1100px) {
+  .shell {
+    --side: 216px;
+  }
+  aside {
+    padding-inline: var(--s3);
+  }
   main:has(> .console:not([hidden])) {
     display: block;
   }
@@ -1031,35 +1127,42 @@ details.output summary h2 {
     max-height: 60vh;
   }
 }
+/* Phones: the sidebar becomes a top bar whose menu opens below it. */
 @media (max-width: 760px) {
   .shell {
     display: block;
     background: var(--bg);
   }
   aside {
-    position: static;
+    position: sticky;
+    top: 0;
+    z-index: 20;
     height: auto;
-    padding: var(--s3) var(--s4);
+    max-height: 100dvh;
+    padding: var(--s2) var(--s4);
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
-  nav {
-    display: flex;
-    gap: var(--s4);
-    overflow-x: auto;
-    padding-bottom: var(--s1);
+  .nav-toggle {
+    display: inline-flex;
+    max-width: 55vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  aside:not([data-open]) nav,
+  aside:not([data-open]) .identity {
+    display: none;
+  }
+  aside[data-open] {
+    overflow-y: auto;
   }
   .nav-group {
-    margin-top: var(--s3);
-    flex: 0 0 auto;
-  }
-  .nav-group a {
-    display: inline-block;
-    font-size: var(--fs-s);
+    margin-top: var(--s4);
   }
   .identity {
-    margin-top: var(--s2);
-    padding-top: var(--s2);
+    margin-top: var(--s3);
+    padding-top: var(--s3);
   }
   main {
     padding: var(--s4);
@@ -1071,8 +1174,76 @@ details.output summary h2 {
   .toolbar .sep {
     display: none;
   }
+  .toolbar > button,
+  .toolbar > .button {
+    flex: 1 1 auto;
+  }
   .auth {
     margin: 4vh auto;
+  }
+  #logModal {
+    width: 100vw;
+    height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+}
+/* Tablets and phones: tables stack into one card per row, each value labelled with its column
+   (a wide table squeezed beside the sidebar would hide its actions behind a sideways scroll). */
+@media (max-width: 900px) {
+  .scroll {
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+  }
+  .scroll > table,
+  .scroll > table tbody,
+  .scroll > table tr,
+  .scroll > table td {
+    display: block;
+    width: 100%;
+  }
+  .scroll > table thead {
+    display: none;
+  }
+  .scroll > table tr {
+    margin-bottom: var(--s2);
+    padding: var(--s2) var(--s3);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .scroll > table tbody tr td,
+  .scroll > table tbody tr:hover td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--s3);
+    padding: 5px 0;
+    border: 0;
+    background: none;
+    text-align: right;
+  }
+  .scroll > table td[data-label]::before {
+    content: attr(data-label);
+    /* replaces status dots (.server-state, .status-badge) that also use ::before */
+    width: auto;
+    height: auto;
+    margin: 0;
+    border-radius: 0;
+    background: none;
+    flex: none;
+    color: var(--text-3);
+    font-size: var(--fs-xs);
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-align: left;
+    text-transform: uppercase;
+  }
+  .scroll > table tbody tr td:last-child:not([data-label]) {
+    justify-content: flex-end;
+    padding-top: var(--s2);
   }
 }
 
