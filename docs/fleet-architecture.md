@@ -66,7 +66,7 @@ Backup retention can prune the pre-migration archive. Rollback then refuses and 
 After a VM is added (SSH fingerprint and credentials checked), the only thing SSH does is install **mcm-vm-agent**. Every later operation goes through the agent, and the API refuses jobs for a VM whose agent is not connected (`409`). Hosting jobs (Cloudflare, storage) run on the Panel and are not affected.
 
 - **Install (`vm-agent-install`, once per VM, over SSH).**
-  - The Panel ships the binary for the VM's architecture, built into the Panel image (`MCM_AGENT_BUNDLE`), together with a client certificate from the vault CA (CN `mcm-vm-agent-<host>`) and a 64-hex token. For Paper 1.21.x servers it also ships the Paper bridge.
+  - The Panel ships the binary for the VM's architecture, built into the Panel image (`MCM_AGENT_BUNDLE`), together with a client certificate from the vault CA (CN `mcm-vm-agent-<host>`) and a 64-hex token. For Paper 1.21.x and 26.x servers it also ships the Paper bridge.
   - The binary, certificate and token are added to the job only at dispatch and never stored in the job record.
   - On the VM it writes `/opt/minecmanager-agent/mcm-vm-agent`, `/etc/mcm-agent/{agent.json,paper.env,tls/}` (all `0600` root) and the unit `mcm-vm-agent.service` (`User=root`, `Restart=always`).
   - Every server tree becomes group `mcm-game` writable with setgid directories, and game units get `UMask=0007`, so files written by the agent stay usable by the game.
@@ -88,7 +88,7 @@ After a VM is added (SSH fingerprint and credentials checked), the only thing SS
   - `GET /v1/fleet/events` pushes `status` (every VM: agent, live metrics, servers) and `jobs` (without results) whenever they change.
   - `GET /v1/fleet/logs/<id>/stream` streams a job console.
   - `GET /v1/fleet/tail?host=&server=` streams a server's journal. Opening a tail is audited.
-- **Bridge.** The bridge supports Paper 1.21.x (`api-version: '1.21'`, built against paper-api 1.21.1). It is installed for those servers and loads on their next restart.
+- **Bridge.** The bridge supports Paper 1.21.x and 26.x (`api-version: '1.21'`, Java 21 bytecode built against paper-api 1.21.1; CI also compiles it against the 26.x API). It is installed for those servers and loads on their next restart. The release gate lives in `bridgeRelease` (agent.go), `BRIDGE_RELEASE` (remote.py) and `bridgeFits` (app.js).
 
 ## Validation and remaining acceptance
 

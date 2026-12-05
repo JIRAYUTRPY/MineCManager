@@ -186,8 +186,10 @@ func readBundle(name string, limit int64) ([]byte, error) {
 	return os.ReadFile(p)
 }
 
-// bridgeRelease matches the Paper releases the bundled bridge plugin supports (api-version 1.21).
-var bridgeRelease = regexp.MustCompile(`^1\.21(?:\.[0-9]+)?$`)
+// bridgeRelease matches the Paper releases the bundled bridge plugin supports: 1.21.x (Java 21)
+// and the year-numbered releases from 26.x (Java 25). The jar is Java 21 bytecode built against the
+// 1.21 API; CI also compiles it against the 26.x API.
+var bridgeRelease = regexp.MustCompile(`^(?:1\.21(?:\.[0-9]+)?|2[6-9](?:\.[0-9]+){1,2})$`)
 
 // TunnelPort is where the agent dials on its own VM when the Panel holds a reverse tunnel.
 const TunnelPort = 47811

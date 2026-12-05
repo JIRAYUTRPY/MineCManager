@@ -12,6 +12,8 @@ AGENT_HOME = pathlib.Path('/opt/minecmanager-agent')
 AGENT_ETC = pathlib.Path('/etc/mcm-agent')
 AGENT_STATE = pathlib.Path('/var/lib/mcm-agent')
 POLKIT = pathlib.Path('/etc/polkit-1/rules.d/50-mcm-fleet-agent.rules')
+# Paper releases the bundled bridge supports (keep in step with bridgeRelease in internal/fleet/agent.go).
+BRIDGE_RELEASE = re.compile(r'1\.21(\.[0-9]+)?|2[6-9](\.[0-9]+){1,2}')
 UA = 'MineCManager/0.3 (https://github.com/JIRAYUTRPY/MineCManager)'
 
 def log(msg):
@@ -258,7 +260,7 @@ def vm_agent_install(q):
         if not root.is_dir(): continue
         log('ให้ agent และ '+unit(sid)+' ใช้ไฟล์ของ '+sid+' ร่วมกัน (กลุ่ม mcm-game, setgid)')
         share_server_tree(sid,root);servers.append(sid)
-        if jar and meta.get('platform')=='paper' and re.fullmatch(r'1\.21(\.[0-9]+)?',str(meta.get('version'))):
+        if jar and meta.get('platform')=='paper' and BRIDGE_RELEASE.fullmatch(str(meta.get('version'))):
             plugins=root/'plugins';plugins.mkdir(mode=0o2770,exist_ok=True)
             game=pwd.getpwnam('mcm-game');os.chown(plugins,game.pw_uid,game.pw_gid);os.chmod(plugins,0o2770)
             atomic(plugins/'MineCManagerBridge.jar',jar,0o660);os.chown(plugins/'MineCManagerBridge.jar',game.pw_uid,game.pw_gid)
@@ -482,7 +484,7 @@ def addon_warnings(root, platform, version):
     folder='mods' if platform=='fabric' else 'plugins'
     jars=sorted(p.name for p in (root/folder).glob('*.jar')) if (root/folder).is_dir() else []
     if jars: log('มี '+str(len(jars))+' ไฟล์ใน '+folder+'/ ตรวจว่าทุกตัวรองรับ '+version+' ก่อนให้ผู้เล่นเข้า: '+', '.join(jars[:20]))
-    if 'MineCManagerBridge.jar' in jars and not re.fullmatch(r'1\.21(\.[0-9]+)?',version): log('Paper bridge รองรับ 1.21.x เท่านั้น จะไม่ทำงานบน '+version)
+    if 'MineCManagerBridge.jar' in jars and not BRIDGE_RELEASE.fullmatch(version): log('Paper bridge รองรับ 1.21.x และ 26.x ขึ้นไปเท่านั้น จะไม่ทำงานบน '+version)
     return jars
 
 def start_after(sid, start):
