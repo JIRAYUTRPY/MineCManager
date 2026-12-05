@@ -136,6 +136,9 @@ type screen struct {
 	Preferences map[string]string
 	Settings    map[string]string // the account page preferences, which apply to every page
 	Scopes      []scopeInfo       // the API key form's scope choices
+	// Version and Commit identify the running Panel build (sidebar footer); RawVersion is the
+	// stamped value that VM agents report too, for spotting agents that need an update.
+	Version, Commit, RawVersion string
 }
 
 type scopeInfo struct{ Name, Label, Group string }
@@ -200,7 +203,8 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account database unavailable", 503)
 		return
 	}
-	view := screen{User: u, Next: "/"}
+	view := screen{User: u, Next: "/", RawVersion: version}
+	view.Version, view.Commit = buildInfo()
 	if dest := pageByPath(r.URL.Query().Get("next")); dest != nil {
 		view.Next = dest.Path
 	}

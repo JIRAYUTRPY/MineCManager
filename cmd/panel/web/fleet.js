@@ -587,7 +587,7 @@ function renderAgentCard(st) {
   state.dataset.status = a?.connected ? 'succeeded' : a ? 'failed' : 'queued';
   state.textContent = a?.connected ? 'ออนไลน์' : a ? 'ออฟไลน์' : 'ยังไม่ติดตั้ง';
   $('agentInfo').textContent = a?.connected
-    ? 'mcm-vm-agent ' + a.version + ' · ' + a.arch + ' · ต่อเมื่อ ' + new Date(a.connected_at).toLocaleTimeString() + (a.bridge ? ' · Paper bridge' : '')
+    ? 'mcm-vm-agent ' + a.version + ' · ' + a.arch + ' · ต่อเมื่อ ' + new Date(a.connected_at).toLocaleTimeString() + (a.bridge ? ' · Paper bridge' : '') + Panel.agentBehind(a.version)
     : a
       ? 'ติดตั้งเมื่อ ' + new Date(a.installed).toLocaleString() + ' · กำลังรอ agent ต่อกลับมา'
       : 'ติดตั้งผ่าน SSH ครั้งเดียว จากนั้นทุกอย่างทำผ่าน agent (root) ที่ต่อออกมาหา Panel แบบ realtime';

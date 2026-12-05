@@ -470,5 +470,11 @@ window.Panel = (() => {
   const bridgeFits = (sv) => sv.platform === 'paper' && /^(1\.21(\.\d+)?|2[6-9](\.\d+){1,2})$/.test(sv.version);
   // Fleet jobs that run on the Panel itself (Cloudflare, storage) rather than on a VM.
   const panelJobs = ['dns', 'r2-list', 'r2-download', 'dns-bind', 'dns-unbind', 'tunnel-setup', 'tunnel-remove', 'panel-dns', 'storage-test'];
-  return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
+  // agentBehind notes a VM agent whose version differs from this Panel release (an agent is
+  // stamped with the same version as the Panel image that installed it). Dev builds never warn.
+  const agentBehind = (agentVersion) => {
+    const panel = document.body.dataset.version || '';
+    return /^\d/.test(panel) && agentVersion && agentVersion !== panel ? ' · ⚠ ไม่ตรงกับ Panel v' + panel + ': กด "ติดตั้ง Agent ใหม่ / อัปเดต"' : '';
+  };
+  return { agentBehind, $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
 })();

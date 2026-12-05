@@ -146,3 +146,8 @@ docker compose up -d --build panel
 ```
 
 หากตอนติดตั้งใช้ `docker compose -p` ให้ใช้ project name เดิมเพื่อใช้ volume เดิม วิธีนี้ build จาก source ของ tag จึงใช้ได้แม้รุ่นนั้นมีเพียง source archive ส่วนเครื่องเกมที่จับคู่และติดตั้ง updater ด้วย `setup.py` ยังกดอัปเดตจาก Panel ได้ คู่มือติดตั้งที่ใช้ `setup.py panel` จะติดตั้ง updater และ socket ให้บน Panel VM
+
+## ดูเวอร์ชันที่รันอยู่
+
+- **ท้ายแถบเมนูซ้ายของ Panel:** แสดงเวอร์ชันและ commit ที่รันอยู่ เช่น `MineCManager v0.5.1 · 702a194` ถ้าเป็น build สำหรับพัฒนาจะแสดง `dev` และบรรทัดแรกของ log ตอน Panel เริ่มก็บอกค่าเดียวกัน
+- **หน้าเครื่อง VM และหน้าภาพรวม:** ถ้า VM agent เป็นคนละเวอร์ชันกับ Panel จะขึ้น ⚠ ให้กด **ติดตั้ง Agent ใหม่ / อัปเดต** เพราะฟีเจอร์ฝั่ง VM ใหม่ๆ (เช่น RCON, whitelist, rank) ต้องใช้ agent เวอร์ชันเดียวกับ Panel

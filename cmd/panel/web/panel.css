@@ -1288,6 +1288,21 @@ td button.ghost {
   opacity: 0.6;
 }
 
+/* Sidebar footer: the running Panel build. */
+aside .build {
+  margin: var(--s3) 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+aside .build code {
+  font-size: inherit;
+}
+@media (max-width: 760px) {
+  aside:not([data-open]) .build {
+    display: none;
+  }
+}
+
 /* API key form */
 .scope-picker {
   margin: 0 0 var(--s4);

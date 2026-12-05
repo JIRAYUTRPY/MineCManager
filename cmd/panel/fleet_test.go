@@ -399,6 +399,10 @@ func TestFleetBrowser(t *testing.T) {
 		t.Skip("set MCM_FLEET_UI_TEST=1 with Playwright installed")
 	}
 	dir := t.TempDir()
+	// Run as a release, so the sidebar shows it and the fake agent ("test") is flagged as behind.
+	oldVersion, oldCommit := version, commit
+	version, commit = "0.5.1", "702a1945f3c1d2e8"
+	defer func() { version, commit = oldVersion, oldCommit }()
 	store, e := fleet.Open(filepath.Join(dir, "fleet.vault"), bytes.Repeat([]byte{3}, 32))
 	if e != nil {
 		t.Fatal(e)
