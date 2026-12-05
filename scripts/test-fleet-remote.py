@@ -46,6 +46,10 @@ class RemoteTests(unittest.TestCase):
  def test_vm_agent_install_writes_private_files_and_never_logs_secrets(self):
   root=remote.BASE/'survival';(root/'world').mkdir(parents=True);(root/'server.properties').write_text('x')
   (remote.STATE/'servers'/'survival.json').write_text(json.dumps({'server':'survival','platform':'paper','version':'1.21.6','path':str(root)}))
+  # The bridge also goes to Paper 26.x (year-numbered releases), never to an unsupported release.
+  for sid,version in (('modern','26.3'),('legacy','1.20.6')):
+   r=remote.BASE/sid;(r/'world').mkdir(parents=True)
+   (remote.STATE/'servers'/(sid+'.json')).write_text(json.dumps({'server':sid,'platform':'paper','version':version,'path':str(r)}))
   binary=b'agent-binary';token='a'*64;jar=b'bridge'
   q={'host':'game','panel_url':'https://127.0.0.1:47811','agent':base64.b64encode(binary).decode(),'agent_sha256':hashlib.sha256(binary).hexdigest(),'token':token,
      'ca_pem':'-----BEGIN CERTIFICATE-----\nCA','cert_pem':'-----BEGIN CERTIFICATE-----\nC','key_pem':'-----BEGIN PRIVATE KEY-----\nSECRETKEY',
@@ -60,7 +64,9 @@ class RemoteTests(unittest.TestCase):
        patch.object(remote,'run',side_effect=lambda *a,**k:calls.append(a)),patch.object(remote.subprocess,'run'),patch.object(remote.pwd,'getpwnam',return_value=me),\
        patch.object(remote.os,'chown'):
    out=remote.vm_agent_install(q)
-   self.assertEqual(out,{'agent':'started','host':'game','servers':['survival'],'bridge':True})
+   self.assertEqual(out,{'agent':'started','host':'game','servers':['legacy','modern','survival'],'bridge':True})
+   self.assertEqual((remote.BASE/'modern'/'plugins'/'MineCManagerBridge.jar').read_bytes(),jar)
+   self.assertFalse((remote.BASE/'legacy'/'plugins'/'MineCManagerBridge.jar').exists())
    cfg=json.loads((dirs['etc']/'agent.json').read_text())
    self.assertEqual((cfg['panel_url'],cfg['host'],cfg['token']),('https://127.0.0.1:47811','game',token))
    self.assertEqual(stat.S_IMODE((dirs['etc']/'agent.json').stat().st_mode),0o600)

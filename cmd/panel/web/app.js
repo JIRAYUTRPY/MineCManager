@@ -466,7 +466,8 @@ window.Panel = (() => {
       navToggle.setAttribute('aria-expanded', String(open));
     };
   }
-  const bridgeFits = (sv) => sv.platform === 'paper' && /^1\.21(\.\d+)?$/.test(sv.version);
+  // Paper releases the bundled bridge supports (keep in step with bridgeRelease in internal/fleet/agent.go).
+  const bridgeFits = (sv) => sv.platform === 'paper' && /^(1\.21(\.\d+)?|2[6-9](\.\d+){1,2})$/.test(sv.version);
   // Fleet jobs that run on the Panel itself (Cloudflare, storage) rather than on a VM.
   const panelJobs = ['dns', 'r2-list', 'r2-download', 'dns-bind', 'dns-unbind', 'tunnel-setup', 'tunnel-remove', 'panel-dns', 'storage-test'];
   return { $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
