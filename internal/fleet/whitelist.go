@@ -23,8 +23,9 @@ var (
 )
 
 // LimitedActions may also run for actors without admin:fleet that hold a narrower scope on the
-// server's node (whitelist:read/write, rcon:execute); ActionGuard decides at dispatch.
-var LimitedActions = map[string]bool{"whitelist": true, "whitelist-list": true, "rcon": true, "rank": true}
+// server's node (whitelist:read/write, rcon:execute); ActionGuard decides at dispatch. Ranks go
+// through the node's Paper bridge (LuckPerms API) instead of a job.
+var LimitedActions = map[string]bool{"whitelist": true, "whitelist-list": true, "rcon": true}
 
 // Player is a verified Mojang profile.
 type Player struct {
@@ -96,6 +97,11 @@ func (s *Service) resolvePlayer(ctx context.Context, who string) (Player, error)
 	s.profiles.m[out.UUID] = profileEntry{out, time.Now()}
 	s.profiles.mu.Unlock()
 	return out, nil
+}
+
+// ResolvePlayer looks a Minecraft Java name or UUID up with Mojang (cached); unknown accounts fail.
+func (s *Service) ResolvePlayer(ctx context.Context, who string) (Player, error) {
+	return s.resolvePlayer(ctx, who)
 }
 
 // resolvePlayers turns the job's "players" (names or UUIDs) into verified {uuid, name} entries.

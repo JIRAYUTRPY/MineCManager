@@ -761,27 +761,6 @@ def rcon_action(q):
     if reply is None:raise ValueError('RCON did not answer; restart '+sid+' once if RCON was enabled recently')
     return {'command':command.lstrip('/'),'output':re.sub('\u00a7.','',reply)}
 
-RANK_GROUP=re.compile(r'[a-z0-9_-]{1,36}')
-
-def rank(q):
-    """LuckPerms groups of a verified player over RCON: op info reads them, set/add/remove changes
-    them. The command is built here from validated parts; callers never send raw text."""
-    sid=ident(q['server']);server_root(sid);op=q.get('op');uid=str(q.get('uuid',''))
-    if op not in ('info','set','add','remove'):raise ValueError('op must be info, set, add or remove')
-    if not PLAYER_UUID.fullmatch(uid):raise ValueError('a verified player UUID is required')
-    group=q.get('group')
-    if op!='info' and not (isinstance(group,str) and RANK_GROUP.fullmatch(group)):raise ValueError('group: a LuckPerms group name (a-z, 0-9, _ or -)')
-    if not active(sid):raise ValueError(sid+' is not running; ranks change through the live server (LuckPerms)')
-    command='lp user '+uid+' parent '+op+('' if op=='info' else ' '+group)
-    reply=rcon_command(sid,command)
-    if reply is None:raise ValueError('RCON did not answer; restart '+sid+' once if RCON was enabled recently')
-    text=re.sub('\u00a7.','',reply)
-    if re.search(r'(?i)unknown (or incomplete )?command',text):raise ValueError('LuckPerms is not installed on '+sid+' (the lp command is missing)')
-    out={'uuid':uid,'name':q.get('name'),'op':op,'output':text}
-    if op=='info':out['groups']=re.findall(r'(?m)^\s*>\s*([a-z0-9_-]+)',text)
-    else:out['group']=group
-    return out
-
 def read_whitelist(root):
     path=root/'whitelist.json'
     if not path.exists():return []
@@ -846,7 +825,6 @@ def main(q):
         if action=='service':return service_action(q)
         if action=='settings':return settings(q)
         if action=='rcon':return rcon_action(q)
-        if action=='rank':return rank(q)
         if action in ('whitelist','whitelist-list'):return whitelist(q|({'op':'list'} if action=='whitelist-list' else {}))
         if action=='command':
             command=q.get('command','')

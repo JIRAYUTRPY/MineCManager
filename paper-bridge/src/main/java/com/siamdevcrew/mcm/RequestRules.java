@@ -14,4 +14,28 @@ final class RequestRules {
         }
         return input;
     }
+    /** A rank change: {group, action, name?, within?} → [group, action, name or null]. */
+    static String[] rank(JsonObject input) {
+        if (!Set.of("group", "action", "name", "within").containsAll(input.keySet())) throw new IllegalArgumentException("unknown rank field");
+        String group = text(input, "group"), action = text(input, "action"), name = input.has("name") ? text(input, "name") : null;
+        if (group == null || !group.matches("[a-z0-9_-]{1,36}")) throw new IllegalArgumentException("invalid group");
+        if (!Set.of("set", "add", "remove").contains(action)) throw new IllegalArgumentException("invalid action");
+        if (name != null && !name.matches("[A-Za-z0-9_]{3,16}")) throw new IllegalArgumentException("invalid name");
+        return new String[] {group, action, name};
+    }
+    /** The optional "within" list of a set: group names (at most 64) whose membership set may replace. */
+    static java.util.List<String> within(JsonObject input) {
+        if (!input.has("within")) return java.util.List.of();
+        if (!input.get("within").isJsonArray() || input.getAsJsonArray("within").size() > 64) throw new IllegalArgumentException("invalid within");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (var e : input.getAsJsonArray("within")) {
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isString() || !e.getAsString().matches("[a-z0-9_-]{1,36}")) throw new IllegalArgumentException("invalid within");
+            out.add(e.getAsString());
+        }
+        return out;
+    }
+    private static String text(JsonObject input, String key) {
+        if (!input.has(key) || !input.get(key).isJsonPrimitive() || !input.getAsJsonPrimitive(key).isString()) return null;
+        return input.get(key).getAsString();
+    }
 }

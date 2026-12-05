@@ -58,7 +58,7 @@ type Service struct {
 var cloudActions = map[string]bool{"dns": true, "r2-list": true, "r2-download": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true}
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true, "settings": true, "whitelist": true, "whitelist-list": true, "rcon": true, "rank": true}
+var actions = map[string]bool{"metrics": true, "servers": true, "deploy": true, "files": true, "read": true, "write": true, "service": true, "command": true, "backup": true, "backups": true, "restore": true, "migrate": true, "dns": true, "r2-list": true, "r2-download": true, "r2-restore": true, "vm-agent-install": true, "dns-bind": true, "dns-unbind": true, "tunnel-setup": true, "tunnel-remove": true, "panel-dns": true, "storage-test": true, "settings": true, "whitelist": true, "whitelist-list": true, "rcon": true}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -407,7 +407,7 @@ func (s *Service) tick(ctx context.Context) {
 	var result json.RawMessage
 	var e error
 	if !s.allowed(j) {
-		e = errors.New("job creator no longer has permission for this job (admin:fleet, or whitelist/rcon/ranks scopes on this node)")
+		e = errors.New("job creator no longer has permission for this job (admin:fleet, or whitelist/rcon scopes on this node)")
 	} else {
 		e = s.Audit(j.Actor, j.Host, "job:"+j.ID+":"+j.Action, "intent", 0)
 	}
@@ -454,16 +454,6 @@ func (s *Service) tick(ctx context.Context) {
 					break
 				}
 				input["players"] = players
-			}
-			// Rank jobs name a real account: the VM gets its Mojang UUID, never a free-form name.
-			if j.Action == "rank" {
-				who, _ := input["player"].(string)
-				var p Player
-				if p, e = s.resolvePlayer(jobCtx, who); e != nil {
-					break
-				}
-				delete(input, "player")
-				input["uuid"], input["name"] = p.UUID, p.Name
 			}
 			if j.Action == "backup" && input["r2"] == true {
 				server, _ := input["server"].(string)

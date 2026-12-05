@@ -59,20 +59,3 @@ func TestWhitelistJobsVerifyAccountsAndAllowLimitedActors(t *testing.T) {
 		}
 	}
 }
-
-func TestRankJobsSendTheVerifiedUUID(t *testing.T) {
-	s, runner := fixture(t)
-	addHost(t, s)
-	s.Client = &http.Client{Transport: mojang{}}
-	j, _, err := s.Submit("admin", "game", "rank", map[string]any{"server": "survival", "player": "Notch", "group": "vip", "op": "set"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.tick(context.Background())
-	if done, _ := s.Await(context.Background(), j.ID); done.Status != "succeeded" {
-		t.Fatal(done.Error)
-	}
-	if runner.input["uuid"] != "069a79f4-44e9-4726-a5be-fca90e38aaf5" || runner.input["name"] != "Notch" || runner.input["player"] != nil {
-		t.Fatalf("VM input: %v", runner.input)
-	}
-}

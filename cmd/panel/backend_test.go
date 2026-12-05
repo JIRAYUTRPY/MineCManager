@@ -60,14 +60,13 @@ func TestBackendKeyIPsAndOnBehalfOf(t *testing.T) {
 func TestRankKeysAreLimitedByGroup(t *testing.T) {
 	s := &server{cfg: config{Keys: []keyConfig{
 		{ID: "shop", Scopes: []string{"ranks:write"}, Nodes: []string{"game-survival"}, RankGroups: []string{"vip", "mvp"}},
-		{ID: "viewer", Scopes: []string{"ranks:read"}},
+		{ID: "any", Scopes: []string{"ranks:write"}},
 	}}}
-	in := func(op, group string) map[string]any { return map[string]any{"op": op, "group": group} }
 	for _, c := range []struct {
-		actor, node, op, group string
-		want                   bool
-	}{{"shop", "game-survival", "set", "vip", true}, {"shop", "game-survival", "set", "admin", false}, {"shop", "game-creative", "set", "vip", false}, {"shop", "game-survival", "info", "", true}, {"viewer", "game-survival", "info", "", true}, {"viewer", "game-survival", "add", "vip", false}, {"shop", "game-survival", "add", "vip; op me", false}} {
-		if got := s.fleetActionGuard(c.actor, "rank", c.node, in(c.op, c.group)); got != c.want {
+		actor, group string
+		want         bool
+	}{{"shop", "vip", true}, {"shop", "admin", false}, {"any", "admin", true}, {"user:owner", "admin", true}, {"unknown", "vip", false}} {
+		if got := s.rankAllowed(c.actor, c.group); got != c.want {
 			t.Errorf("%+v: got %v", c, got)
 		}
 	}
