@@ -86,12 +86,19 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: paper-bridge/pom.xml
+          cache-dependency-path: |
+            paper-bridge/pom.xml
+            paper-hat/pom.xml
       - run: mvn -B -ntp -f paper-bridge/pom.xml verify
+      - run: mvn -B -ntp -f paper-hat/pom.xml verify
       - uses: actions/upload-artifact@v4
         with:
           name: mcm-paper-bridge
           path: paper-bridge/target/mcm-paper-bridge-0.2.0.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcm-paper-hat
+          path: paper-hat/target/mcm-paper-hat-0.1.0.jar
   # The shipped jar targets the 1.21 API; compile the same source against the newest supported
   # Paper API (26.x, Java 25) so an API removal fails CI instead of a server.
   paper-api-26:
@@ -103,5 +110,8 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-          cache-dependency-path: paper-bridge/pom.xml
+          cache-dependency-path: |
+            paper-bridge/pom.xml
+            paper-hat/pom.xml
       - run: mvn -B -ntp -f paper-bridge/pom.xml -Dpaper.api.version=26.3.build.273-stable -Dmaven.compiler.release=25 compile
+      - run: mvn -B -ntp -f paper-hat/pom.xml -Dpaper.api.version=26.3.build.273-stable -Dmaven.compiler.release=25 compile

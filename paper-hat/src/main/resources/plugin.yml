@@ -1,0 +1,13 @@
+name: MineCManagerHat
+version: '0.1.0'
+main: com.siamdevcrew.mcm.hat.HatPlugin
+api-version: '1.21'
+description: /hat - wear the block in your hand on your head (cosmetic only)
+commands:
+  hat:
+    description: สวมบล็อกที่ถืออยู่บนหัว หรือถอดหมวกเมื่อมือว่าง
+    usage: /hat
+permissions:
+  minecmanager.hat:
+    description: Use /hat
+    default: false

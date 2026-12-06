@@ -67,6 +67,7 @@ Why each part is idempotent: `creategroup`/`createtrack` refuse an existing name
 ## Notes
 
 - **mod** gets only vanilla commands, because the server has no moderation plugin (only LuckPerms and Simple Voice Chat): kick, ban/pardon by name, ban list, teleport (`/tp`), player list. **Mute, temporary bans and vanish need a plugin** such as EssentialsX; once one is installed, add its nodes to mod, e.g. `essentials.mute`, `essentials.tempban`, `essentials.vanish`. IP bans (`minecraft.command.ban-ip`) stay with admin.
+- **vip perks:** `/hat` (plugin MineCManagerHat, see [paper-hat.md](paper-hat.md)): `lp group vip permission set minecmanager.hat true`; svip inherits it.
 - **admin** gets `*`: every permission of every plugin, including LuckPerms' own commands. It is the managed equivalent of op: it can be revoked through LuckPerms, shows in the audit, and doesn't depend on `ops.json`. Don't also op admins.
 - **Prefixes** are stored in LuckPerms but only show in chat and the tab list with a formatter plugin (e.g. LPC or EssentialsX Chat). Paper does not render LuckPerms prefixes by itself.
 - **Website key** `web-ranks` may set only `member`, `vip` and `svip` (`rank_groups`). With such a limit, `set` replaces only those groups, so a moderator who buys VIP keeps `mod` and `editor`. `mod`, `editor` and `admin` are set by hand in the Panel.
