@@ -13,6 +13,7 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'paper-bridge/**'
+      - 'paper-hat/**'
       - 'go.mod'
       - 'go.sum'
       - 'scripts/test-release*.py'
@@ -41,10 +42,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          cache-dependency-path: paper-bridge/pom.xml
+          cache-dependency-path: |
+            paper-bridge/pom.xml
+            paper-hat/pom.xml
       - run: go test ./...
       - run: python3 scripts/test-release.py
       - run: mvn -B -ntp -f paper-bridge/pom.xml "-Dproject.build.outputTimestamp=$(git log -1 --format=%ct)" verify
+      - run: mvn -B -ntp -f paper-hat/pom.xml "-Dproject.build.outputTimestamp=$(git log -1 --format=%ct)" verify
       - name: Build installer, binaries and bridge
         run: |
           mkdir dist
@@ -52,6 +56,9 @@ jobs:
           jars=(paper-bridge/target/mcm-paper-bridge-*.jar)
           test "${#jars[@]}" = 1
           cp "${jars[0]}" dist/MineCManagerBridge.jar
+          hats=(paper-hat/target/mcm-paper-hat-*.jar)
+          test "${#hats[@]}" = 1
+          cp "${hats[0]}" dist/MineCManagerHat.jar
           # The Panel shows its release and commit (sidebar); tags are vX.Y.Z, the stamp is X.Y.Z.
           case "$GITHUB_REF_NAME" in v[0-9]*) version="${GITHUB_REF_NAME#v}" ;; *) version=dev ;; esac
           for arch in amd64 arm64; do
@@ -60,7 +67,7 @@ jobs:
             done
           done
           cd dist
-          sha256sum MineCManagerBridge.jar mcm-*-linux-* setup.py > SHA256SUMS
+          sha256sum MineCManagerBridge.jar MineCManagerHat.jar mcm-*-linux-* setup.py > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

@@ -1,5 +1,6 @@
 /bin/
 /paper-bridge/target/
+/paper-hat/target/
 /node_modules/
 
 __pycache__/
