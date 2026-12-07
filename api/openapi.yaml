@@ -1090,6 +1090,107 @@ paths:
         in: path
         required: true
         schema: *id001
+  /v1/nodes/{nodeId}/catalog:
+    parameters:
+    - name: nodeId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      summary: Search Modrinth for plugins (or Fabric mods) that fit the node
+      operationId: get__v1_nodes_nodeId_catalog
+      x-required-scope: plugins:read
+      parameters:
+      - name: q
+        in: query
+        schema: {type: string}
+      - name: line
+        in: query
+        description: '"1" widens the release filter to the server''s version line (26.x for 26.3, 1.21.x for 1.21.11)'
+        schema: {type: string, enum: ["1"]}
+      responses:
+        '200':
+          description: Target and items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  target:
+                    type: object
+                    properties:
+                      platform: {type: string}
+                      version: {type: string}
+                      known: {type: boolean}
+                      kind: {type: string, enum: [plugin, mod]}
+                      line: {type: boolean}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        slug: {type: string}
+                        title: {type: string}
+                        description: {type: string}
+                        downloads: {type: integer}
+                        icon_url: {type: string}
+                        exact: {type: boolean, description: The author lists the server's release}
+                        listed: {type: string, description: 'When not exact: the newest release of the line the author lists'}
+    post:
+      summary: Install a catalog project and its required dependencies, or plan it (dry run)
+      operationId: post__v1_nodes_nodeId_catalog
+      x-required-scope: plugins:write
+      description: |
+        Downloads from the Modrinth CDN only (sha512 checked) and installs through the agent, so the
+        server must be stopped. With dry_run nothing is installed: the answer (always 200) lists the
+        planned files and a dependency check. It compares the plugin.yml depend / paper-plugin.yml
+        required server dependencies of the planned JARs with the plugins installed on the node.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [project]
+              properties:
+                project: {type: string, description: Modrinth slug or id}
+                line: {type: boolean, description: Accept a file that lists only another release of the server's line}
+                dry_run: {type: boolean}
+      responses:
+        '200':
+          description: Results (and, for a dry run, dependencies)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        project: {type: string}
+                        file: {type: string}
+                        version: {type: string}
+                        status: {type: string, enum: [installed, present, failed, planned]}
+                        error: {type: string}
+                        exact: {type: boolean}
+                        listed: {type: string}
+                        plugin: {type: string, description: Dry run - the name the JAR declares}
+                  dependencies:
+                    type: object
+                    description: Dry run only
+                    properties:
+                      check: {type: string, enum: [ok, skipped]}
+                      reason: {type: string, enum: [old_agent, fabric, unavailable]}
+                      note: {type: string}
+                      missing: {type: array, items: {type: string}}
+                      optional: {type: array, items: {type: string}}
+        '502':
+          description: The requested project could not be installed (see results)
   /v1/nodes/{nodeId}/ranks:
     get:
       summary: Every LuckPerms group on the node's server
@@ -2114,6 +2215,9 @@ components:
         size:
           type: integer
         sha256: *id001
+        plugin:
+          type: string
+          description: The name the JAR declares (plugin.yml / paper-plugin.yml), "" when none. Sent by agents of the release with the catalog dependency check and later; older agents omit it.
       required:
       - name
       - size

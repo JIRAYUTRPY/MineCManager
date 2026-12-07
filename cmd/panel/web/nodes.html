@@ -25,7 +25,9 @@
 <label>ค้นหา <input id="catalogQuery" placeholder="เช่น LuckPerms, EssentialsX, WorldEdit" autocomplete="off"></label>
 <label>ปลั๊กอิน <select id="catalogList"><option value="">กำลังโหลด…</option></select></label>
 </div>
+<label class="check" id="catalogLineLabel" hidden><input id="catalogLine" type="checkbox"> <span id="catalogLineText">แสดงปลั๊กอินที่ยังไม่ระบุว่ารองรับเวอร์ชันนี้</span></label>
 <p id="catalogInfo" class="hint"></p>
+<div id="catalogCheck" class="callout warn" hidden role="alert"></div>
 <div class="toolbar"><button id="catalogInstall" type="button" class="primary">ติดตั้ง</button></div>
 <p class="hint">รายการจาก Modrinth ที่เข้ากับ platform และเวอร์ชันของ server · Panel ดาวน์โหลด ตรวจ sha512 แล้วติดตั้งผ่าน agent พร้อม dependency ที่จำเป็น · ถ้า server รันอยู่จะถามก่อนหยุด → ติดตั้ง → เริ่มใหม่</p>
 </section>

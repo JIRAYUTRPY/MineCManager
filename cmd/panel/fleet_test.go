@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -171,13 +172,25 @@ func (b *browserRunner) fakeAgent(q map[string]any) {
 		case agentproto.TailStart:
 			c.WriteMessage(agentproto.Message{Type: agentproto.TailLine, ID: m.ID, Text: "[Server thread/INFO]: Done (1.0s)! For help, type \"help\""})
 		case agentproto.HTTPReq:
-			status, body := 200, []byte(`[{"name":"Fake.jar","size":1,"sha256":"`+strings.Repeat("a", 64)+`"}]`)
+			status, body := 200, []byte(`[{"name":"Fake.jar","size":1,"sha256":"`+strings.Repeat("a", 64)+`","plugin":"Fake"}]`)
 			if strings.HasPrefix(m.HTTP.Path, "/v1/paper/") && strings.HasSuffix(m.HTTP.Path, "groups") {
 				status, body = b.bridgeGroups(m.HTTP)
 			}
 			c.WriteMessage(agentproto.Message{Type: agentproto.HTTPRes, ID: m.ID, HTTP: &agentproto.HTTPExchange{Status: status, Header: map[string]string{"Content-Type": "application/json"}, Body: body}})
 		}
 	}
+}
+
+// zipJar builds a JAR holding the given files.
+func zipJar(files map[string]string) []byte {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for name, body := range files {
+		f, _ := z.Create(name)
+		f.Write([]byte(body))
+	}
+	z.Close()
+	return b.Bytes()
 }
 
 // bridgeGroups plays the Paper bridge's LuckPerms API: groups default, vip and mvp.
@@ -428,17 +441,43 @@ func TestFleetBrowser(t *testing.T) {
 		return s.record(auditEvent{KeyID: actor, NodeID: host, Action: action, Phase: phase, Status: status})
 	}}
 	// A stand-in for Modrinth (search, versions and its CDN) behind the plugin catalog.
-	jar := []byte("catalog jar")
-	jarSum := sha512.Sum512(jar)
+	// ExcellentEconomy lists only 1.21.10 (the server runs 1.21.11) and needs NightCore, which it
+	// declares only in its plugin.yml.
+	jars := map[string][]byte{"LuckPerms.jar": []byte("catalog jar"), "NightCore.jar": []byte("nightcore jar"), "ExcellentEconomy.jar": zipJar(map[string]string{"plugin.yml": "name: ExcellentEconomy\nmain: x.Y\ndepend: [NightCore]\nsoftdepend: [PlaceholderAPI]\n"})}
+	projects := map[string]struct {
+		file, title string
+		versions    []string
+	}{"luckperms": {"LuckPerms.jar", "LuckPerms", []string{"1.21.11"}}, "nightcore": {"NightCore.jar", "NightCore", []string{"1.21.11"}}, "excellenteconomy": {"ExcellentEconomy.jar", "ExcellentEconomy", []string{"1.21.10"}}}
 	var catalogSrv *httptest.Server
 	catalogSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
 		switch {
+		case r.URL.Path == "/tag/game_version":
+			json.NewEncoder(w).Encode([]map[string]string{{"version": "1.21.11", "version_type": "release"}, {"version": "1.21.10", "version_type": "release"}, {"version": "26.1", "version_type": "release"}})
 		case r.URL.Path == "/search":
-			json.NewEncoder(w).Encode(map[string]any{"hits": []map[string]any{{"project_id": "AAAAAAAA", "slug": "luckperms", "title": "LuckPerms", "description": "Permissions", "downloads": 1234}}})
+			hits := []map[string]any{}
+			for slug, p := range projects {
+				listed := false
+				for _, v := range p.versions {
+					listed = listed || strings.Contains(q.Get("facets"), "versions:"+v)
+				}
+				if listed && (q.Get("query") == "" && slug == "luckperms" || q.Get("query") != "" && strings.Contains(strings.ToLower(p.title), strings.ToLower(q.Get("query")))) {
+					hits = append(hits, map[string]any{"project_id": strings.ToUpper(slug[:8]), "slug": slug, "title": p.title, "description": p.title + " plugin", "downloads": 1234, "versions": p.versions})
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"hits": hits})
 		case strings.HasSuffix(r.URL.Path, "/version"):
-			json.NewEncoder(w).Encode([]any{map[string]any{"version_number": "5.5", "files": []map[string]any{{"url": catalogSrv.URL + "/LuckPerms.jar", "filename": "LuckPerms.jar", "primary": true, "size": len(jar), "hashes": map[string]string{"sha512": hex.EncodeToString(jarSum[:])}}}}})
+			p := projects[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/project/"), "/version")]
+			out := []any{}
+			for _, v := range p.versions {
+				if strings.Contains(q.Get("game_versions"), v) {
+					sum := sha512.Sum512(jars[p.file])
+					out = append(out, map[string]any{"version_number": "5.5", "game_versions": p.versions, "files": []map[string]any{{"url": catalogSrv.URL + "/" + p.file, "filename": p.file, "primary": true, "size": len(jars[p.file]), "hashes": map[string]string{"sha512": hex.EncodeToString(sum[:])}}}})
+				}
+			}
+			json.NewEncoder(w).Encode(out)
 		default:
-			w.Write(jar)
+			w.Write(jars[strings.TrimPrefix(r.URL.Path, "/")])
 		}
 	}))
 	defer catalogSrv.Close()
