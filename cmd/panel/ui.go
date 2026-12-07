@@ -32,6 +32,7 @@ var pages = []panelPage{
 	{"plugins", "/nodes/plugins", "ปลั๊กอิน", "Minecraft", "plugins:read plugins:write", "node"},
 	{"config", "/nodes/config", "ไฟล์ Config", "Minecraft", "configs:read configs:write", "node"},
 	{"snapshots", "/nodes/backups", "สำเนาเซิร์ฟเวอร์", "Minecraft", "backups:read backups:write backups:restore", "node"},
+	{"health", "/nodes/health", "สุขภาพเซิร์ฟ", "Minecraft", "metrics:read", "node"},
 	{"console", "/nodes/console", "คอนโซล RCON", "Minecraft", "rcon:execute", "node"},
 	{"whitelist", "/nodes/whitelist", "Whitelist", "Minecraft", "whitelist:read whitelist:write", "node"},
 	{"players", "/nodes/players", "ผู้เล่นและ Inventory", "Minecraft", "players:read inventory:read inventory:write resources:read", "node playerUUID"},
@@ -151,6 +152,7 @@ var scopeLabels = []scopeInfo{
 	{"backups:read", "ดูสำเนา", "Minecraft"}, {"backups:write", "สร้างสำเนา", "Minecraft"}, {"backups:restore", "กู้คืนสำเนา", "Minecraft"},
 	{"players:read", "ผู้เล่นออนไลน์", "Minecraft"}, {"inventory:read", "อ่าน inventory", "Minecraft"}, {"inventory:write", "แก้ inventory", "Minecraft"}, {"resources:read", "สถิติทรัพยากร", "Minecraft"},
 	{"whitelist:read", "อ่าน whitelist", "Whitelist และ RCON"}, {"whitelist:write", "เพิ่ม/ลบ whitelist", "Whitelist และ RCON"}, {"rcon:execute", "ส่งคำสั่ง RCON (จำกัดคำสั่งได้)", "Whitelist และ RCON"},
+	{"metrics:read", "ดูสุขภาพเซิร์ฟ (TPS, MSPT, ผู้เล่น, RAM)", "Minecraft"},
 	{"ranks:read", "ดู rank (LuckPerms)", "Whitelist และ RCON"}, {"ranks:write", "ตั้ง rank (จำกัดกลุ่มได้)", "Whitelist และ RCON"},
 	{"admin:fleet", "Fleet ทั้งหมด (เทียบเท่า root บนทุก VM)", "ผู้ดูแล"}, {"admin:keys", "จัดการ API keys", "ผู้ดูแล"}, {"admin:nodes", "ทะเบียน Agent", "ผู้ดูแล"}, {"audit:read", "อ่าน audit", "ผู้ดูแล"},
 }

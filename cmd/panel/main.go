@@ -104,6 +104,7 @@ type server struct {
 	configPath  string
 	fleet       *fleet.Service
 	auditFailed error
+	health      *healthStore // server health history (metrics.sqlite3)
 }
 type auditEvent struct {
 	At        time.Time `json:"at"`
@@ -160,7 +161,7 @@ func buildInfo() (string, string) {
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true, "ranks:read": true, "ranks:write": true}
+var scopes = map[string]bool{"admin:fleet": true, "nodes:read": true, "nodes:control": true, "plugins:read": true, "plugins:write": true, "configs:read": true, "configs:write": true, "backups:read": true, "backups:write": true, "backups:restore": true, "admin:keys": true, "admin:nodes": true, "audit:read": true, "players:read": true, "inventory:read": true, "inventory:write": true, "resources:read": true, "whitelist:read": true, "whitelist:write": true, "rcon:execute": true, "ranks:read": true, "ranks:write": true, "metrics:read": true}
 
 func validate(c config) error {
 	if len(c.Keys) == 0 {
@@ -382,6 +383,27 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Request-ID", event.RequestID)
+	// The newest health sample of each node the caller may read (overview badges).
+	if r.Method == "GET" && r.URL.Path == "/v1/health/latest" {
+		id, ok := view.authorize(r, "metrics:read")
+		if !ok || s.health == nil {
+			http.Error(w, "forbidden: metrics:read required", 403)
+			return
+		}
+		all, err := s.health.latest(time.Now())
+		if err != nil {
+			http.Error(w, "health history unavailable", 503)
+			return
+		}
+		out := map[string]healthSample{}
+		for node, sample := range all {
+			if view.allowedNode(id, node) {
+				out[node] = sample
+			}
+		}
+		writeJSON(w, 200, out)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/v1/nodes" {
 		id, ok := view.authorize(r, "nodes:read")
 		// Key administrators see every node (to restrict new keys); whitelist and RCON
@@ -389,6 +411,9 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		fleetOnly := false
 		if !ok {
 			id, ok = view.authorize(r, "admin:keys")
+		}
+		if !ok {
+			id, ok = view.authorize(r, "metrics:read")
 		}
 		for _, scope := range []string{"whitelist:read", "whitelist:write", "rcon:execute"} {
 			if !ok {
@@ -462,6 +487,8 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		scope = "backups:restore"
 	case endpoint == "rcon" && r.Method == "POST":
 		scope = "rcon:execute"
+	case (endpoint == "health" || endpoint == "health/history") && r.Method == "GET":
+		scope = "metrics:read"
 	case endpoint == "ranks" && r.Method == "POST":
 		scope = "ranks:write"
 	case (endpoint == "ranks" || len(parts) == 5 && parts[3] == "ranks") && r.Method == "GET":
@@ -502,6 +529,11 @@ func (s *server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if endpoint == "catalog" {
 		s.catalog(w, r, *node, event)
+		return
+	}
+	// Health reads are frequent and read-only; like console polling they are not audited.
+	if endpoint == "health" || endpoint == "health/history" {
+		s.nodeHealth(w, r, *node, endpoint == "health/history")
 		return
 	}
 	if endpoint == "rcon" {
@@ -638,6 +670,13 @@ func main() {
 	}
 	defer users.Close()
 	s := &server{cfg: cfg, audit: f, configPath: path, client: client, accounts: users}
+	// Health history lives next to the account database; the Panel works without it.
+	if h, e := openHealthStore(filepath.Join(filepath.Dir(dbPath), "metrics.sqlite3")); e != nil {
+		log.Printf("health history disabled: %v", e)
+	} else {
+		s.health = h
+		go s.runHealth(context.Background())
+	}
 	if vaultPath := os.Getenv("MCM_FLEET_VAULT"); vaultPath != "" {
 		key, e := os.ReadFile(os.Getenv("MCM_VAULT_KEY_FILE"))
 		if e != nil {

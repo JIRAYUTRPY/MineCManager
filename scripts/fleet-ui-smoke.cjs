@@ -245,6 +245,15 @@ const { chromium } = require('playwright');
     const elsewhere = await page.request.post(base + '/v1/keys', { data: { id: 'elsewhere', scopes: ['nodes:read'], allowed_ips: ['10.9.9.9'] }, headers: { 'X-MCM-Request': '1' } });
     const far = { Authorization: 'Bearer ' + (await elsewhere.json()).token };
     if ((await page.request.get(base + '/v1/nodes', { headers: far })).status() !== 403) throw Error('IP-bound key accepted from another address');
+    // Server health: live tiles from the bridge, the VM's metrics and the players with their ping.
+    await page.goto(base + '/nodes/health?node=game-survival');
+    await page.waitForFunction(() => document.querySelector('#healthTiles')?.textContent.includes('19.5') && document.querySelector('#healthPlayers')?.textContent.includes('Notch'));
+    const tiles = await page.locator('#healthTiles').textContent();
+    if (!tiles.includes('12.5 ms') || !tiles.includes('450') || !tiles.includes('4 CPU') || !(await page.locator('#healthBanner').isHidden())) throw Error('Health tiles: ' + tiles);
+    if ((await page.locator('.health-tile[data-state="ok"]').count()) < 2) throw Error('Health status colours');
+    await page.locator('#healthRange [data-range="7d"]').click();
+    await page.waitForFunction(() => document.querySelector('#healthRange [data-range="7d"]').getAttribute('aria-pressed') === 'true');
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/health.png', fullPage: true });
     // Every server on a VM with an agent is an agent node (plugins, config, …) through the agent.
     await page.goto(base + '/nodes/plugins?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#node')?.value === 'game-survival');
@@ -335,7 +344,7 @@ const { chromium } = require('playwright');
     await page.screenshot({ path: '/tmp/mcm-fleet-desktop.png', fullPage: true });
     // Every main page fits each width without sideways scrolling. MCM_SHOTS=<dir> also saves
     // a screenshot per page and width for design review.
-    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['whitelist', '/nodes/whitelist?node=game-survival'], ['console', '/nodes/console?node=game-survival'], ['keys', '/admin/keys'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
+    const pages = [['dashboard', '/'], ['hosts', '/fleet'], ['minecraft', '/fleet/minecraft'], ['files', '/fleet/files'], ['hosting', '/fleet/hosting'], ['status', '/nodes'], ['whitelist', '/nodes/whitelist?node=game-survival'], ['console', '/nodes/console?node=game-survival'], ['health', '/nodes/health?node=game-survival'], ['keys', '/admin/keys'], ['jobs', '/fleet/jobs'], ['backups', '/fleet/backups'], ['account', '/account']];
     const widths = process.env.MCM_SHOTS ? [1920, 1280, 1024, 768, 390] : [1280, 768, 390];
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });

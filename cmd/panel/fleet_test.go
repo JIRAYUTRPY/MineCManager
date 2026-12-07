@@ -176,6 +176,12 @@ func (b *browserRunner) fakeAgent(q map[string]any) {
 			if strings.HasPrefix(m.HTTP.Path, "/v1/paper/") && strings.HasSuffix(m.HTTP.Path, "groups") {
 				status, body = b.bridgeGroups(m.HTTP)
 			}
+			switch m.HTTP.Path {
+			case "/v1/paper/health":
+				body = []byte(bridgeHealthJSON)
+			case "/v1/metrics":
+				body = []byte(`{"logical_cpus":4,"loadavg":"0.10 0.20 0.30 1/100 1","disk_available_bytes":64424509440,"disk_total_bytes":85899345920}`)
+			}
 			c.WriteMessage(agentproto.Message{Type: agentproto.HTTPRes, ID: m.ID, HTTP: &agentproto.HTTPExchange{Status: status, Header: map[string]string{"Content-Type": "application/json"}, Body: body}})
 		}
 	}
@@ -487,6 +493,9 @@ func TestFleetBrowser(t *testing.T) {
 	defer func() { modrinthAPI, modrinthCDN, catalogHTTP = oldAPI, oldCDN, oldHTTP }()
 	s.fleet.OnAgent = s.registerFleetNode
 	s.fleet.ActionGuard = s.fleetActionGuard
+	if s.health, e = openHealthStore(filepath.Join(dir, "metrics.sqlite3")); e != nil {
+		t.Fatal(e)
+	}
 	s.fleet.RequireAgent = true
 	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(s.fleet.ServeAgent))
 	endpoint.TLS = s.fleet.AgentTLS()

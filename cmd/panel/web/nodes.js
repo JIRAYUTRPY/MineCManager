@@ -206,10 +206,134 @@ async function installFromCatalog(project, line, title, note, confirmed = false)
   Panel.message(res.results.map((r) => r.file + ': ' + word[r.status] + (r.error ? ' (' + r.error + ')' : '')).join(' · '));
   await loadPlugins();
 }
+// Server health: live tiles (every 30 s) and 24 h / 7 d charts from the Panel's history.
+const healthState = (kind, v) =>
+  kind === 'mspt' ? (v < 40 ? 'ok' : v <= 50 ? 'warn' : 'bad') : kind === 'tps' ? (v >= 19.5 ? 'ok' : v >= 18 ? 'warn' : 'bad') : '';
+const mib = (b) => Math.round(b / 1048576);
+let healthRange = '24h',
+  healthTimer = null,
+  healthSeq = 0;
+function healthTile(label, value, sub, state) {
+  const d = document.createElement('div'),
+    l = document.createElement('span'),
+    v = document.createElement('strong'),
+    s = document.createElement('small');
+  d.className = 'health-tile';
+  if (state) d.dataset.state = state;
+  l.textContent = label;
+  v.textContent = value;
+  s.textContent = sub || '';
+  d.append(l, v, s);
+  return d;
+}
+async function loadHealth() {
+  if (!$('healthTiles') || !val('node')) return;
+  clearTimeout(healthTimer);
+  healthTimer = setTimeout(run(loadHealth), 30000);
+  const seq = ++healthSeq,
+    node = 'nodes/' + encodeURIComponent(val('node'));
+  const [live, hist] = await Promise.all([Panel.api('/v1/' + node + '/health'), Panel.api('/v1/' + node + '/health/history?range=' + healthRange)]);
+  if (seq !== healthSeq) return;
+  const b = live.bridge,
+    tiles = [];
+  $('healthBanner').hidden = !!b;
+  $('healthBanner').textContent = b ? '' : 'ไม่ได้รับข้อมูลจาก Paper bridge · แสดงเฉพาะข้อมูล VM · ' + (live.bridge_error || '');
+  if (b) {
+    const chunks = b.worlds.reduce((a, w) => a + w.chunks, 0),
+      entities = b.worlds.reduce((a, w) => a + w.entities, 0);
+    tiles.push(
+      healthTile('TPS', b.tps[0].toFixed(1), '5 นาที ' + b.tps[1].toFixed(1) + ' · 15 นาที ' + b.tps[2].toFixed(1), healthState('tps', b.tps[0])),
+      healthTile('MSPT', b.mspt.avg.toFixed(1) + ' ms', 'p95 ' + b.mspt.p95.toFixed(1) + ' · สูงสุด ' + b.mspt.max.toFixed(1), healthState('mspt', b.mspt.avg)),
+      healthTile('ผู้เล่น', b.players.online + ' / ' + b.players.max, ''),
+      healthTile('RAM', mib(b.heap.used) + ' MiB', 'จาก ' + mib(b.heap.max) + ' MiB'),
+      healthTile('Chunks', chunks.toLocaleString(), b.worlds.map((w) => w.name + ' ' + w.chunks).join(' · ')),
+      healthTile('Entities', entities.toLocaleString(), b.worlds.map((w) => w.name + ' ' + w.entities).join(' · '))
+    );
+    $('healthState').textContent = b.version + ' · uptime ' + (b.uptime_seconds / 3600).toFixed(1) + ' ชม. · อัปเดตทุก 30 วินาที';
+  } else $('healthState').textContent = 'อัปเดตทุก 30 วินาที';
+  const vm = live.vm;
+  if (vm) tiles.push(healthTile('VM', vm.logical_cpus + ' CPU', 'load ' + String(vm.loadavg || '').split(' ').slice(0, 3).join(' ')), healthTile('Disk ว่าง', Math.round(vm.disk_available_bytes / 1073741824) + ' GiB', 'จาก ' + Math.round(vm.disk_total_bytes / 1073741824) + ' GiB'));
+  $('healthTiles').replaceChildren(...tiles);
+  const players = b ? b.players.list : [];
+  $('healthPlayers').replaceChildren(
+    ...players.map((p) => {
+      const tr = document.createElement('tr'),
+        n = document.createElement('td'),
+        g = document.createElement('td');
+      n.textContent = p.name;
+      g.textContent = p.ping + ' ms';
+      tr.append(n, g);
+      return tr;
+    })
+  );
+  $('healthPlayersEmpty').hidden = players.length > 0;
+  const pts = hist.points,
+    span = healthRange === '7d' ? 7 * 86400 : 86400;
+  healthChart($('chartTPS'), pts, span, [{ key: 'tps', cls: 'line' }, ...(healthRange === '7d' ? [{ key: 'tps_min', cls: 'line faint' }] : [])], 0, 20, []);
+  const msptMax = Math.max(60, ...pts.filter((p) => p.ok).map((p) => p.mspt_max || p.mspt));
+  healthChart($('chartMSPT'), pts, span, [{ key: 'mspt', cls: 'line' }, { key: 'mspt_max', cls: 'line faint' }], 0, msptMax, [40, 50]);
+  healthChart($('chartPlayers'), pts, span, [{ key: 'players', cls: 'line' }], 0, Math.max(5, ...pts.map((p) => p.players)), []);
+  healthChart($('chartHeap'), pts, span, [{ key: 'heap_used', cls: 'line', f: mib }], 0, Math.max(1, ...pts.map((p) => mib(p.heap_max || 0))), []);
+}
+// healthChart draws polylines over time (right edge = now); a sample where the bridge was down,
+// or a missing minute, breaks the line.
+function healthChart(svg, pts, span, series, lo, hi, guides) {
+  const W = 600,
+    H = 160,
+    now = Date.now() / 1000,
+    x = (t) => ((t - (now - span)) / span) * W,
+    y = (v) => H - 4 - ((v - lo) / (hi - lo || 1)) * (H - 8),
+    ns = 'http://www.w3.org/2000/svg',
+    gap = healthRange === '7d' ? 900 : 180;
+  const kids = [];
+  for (const g of guides) {
+    const l = document.createElementNS(ns, 'line');
+    l.setAttribute('x1', 0);
+    l.setAttribute('x2', W);
+    l.setAttribute('y1', y(g));
+    l.setAttribute('y2', y(g));
+    l.setAttribute('class', 'guide');
+    kids.push(l);
+  }
+  for (const s of series) {
+    let seg = [],
+      last = null;
+    const flush = () => {
+      if (seg.length > 1) {
+        const p = document.createElementNS(ns, 'polyline');
+        p.setAttribute('points', seg.join(' '));
+        p.setAttribute('class', s.cls);
+        kids.push(p);
+      }
+      seg = [];
+    };
+    for (const p of pts) {
+      if (!p.ok || (last !== null && p.at - last > gap)) flush();
+      if (p.ok && p[s.key] !== undefined) seg.push(x(p.at).toFixed(1) + ',' + y(s.f ? s.f(p[s.key]) : p[s.key]).toFixed(1));
+      last = p.at;
+    }
+    flush();
+  }
+  const t = document.createElementNS(ns, 'text');
+  t.setAttribute('x', 4);
+  t.setAttribute('y', 14);
+  t.setAttribute('class', 'axis');
+  t.textContent = pts.length ? 'สูงสุดแกน ' + Math.round(hi) : 'ยังไม่มีข้อมูลย้อนหลัง';
+  kids.push(t);
+  svg.replaceChildren(...kids);
+}
+$('healthRange')?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-range]');
+  if (!b) return;
+  healthRange = b.dataset.range;
+  for (const x of $('healthRange').querySelectorAll('[data-range]')) x.setAttribute('aria-pressed', String(x === b));
+  run(loadHealth)();
+});
 function nodeSelected() {
   run(loadPlugins)();
   run(loadCatalog)();
   run(loadWhitelist)();
+  run(loadHealth)();
   rconTarget();
   if ($('propsForm') && $('readConfig')) run(readConfig)();
 }

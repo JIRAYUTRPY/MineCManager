@@ -146,6 +146,30 @@
 </section>
 {{end}}
 
+{{define "health"}}
+<section>
+<div class="vm-head"><div class="card-head"><h2>สุขภาพเซิร์ฟ</h2><p class="hint" id="healthState">เลือก server แล้วข้อมูลจะแสดงเอง · อัปเดตทุก 30 วินาที</p></div></div>
+<div class="toolbar"><label>Server <select id="node"></select></label></div>
+<p id="healthBanner" class="callout warn" hidden></p>
+<div class="health-tiles" id="healthTiles"></div>
+</section>
+<section>
+<div class="vm-head"><div class="card-head"><h2>ย้อนหลัง</h2><p class="hint">ตัวอย่างทุก 1 นาที · 7 วันเป็นค่าเฉลี่ยราย 5 นาที พร้อมค่าที่แย่ที่สุด (เส้นจาง) · ช่องว่างคือช่วงที่ bridge ไม่ตอบ</p></div>
+<div class="toolbar" id="healthRange"><button type="button" class="ghost" data-range="24h" aria-pressed="true">24 ชั่วโมง</button><button type="button" class="ghost" data-range="7d" aria-pressed="false">7 วัน</button></div></div>
+<div class="health-charts">
+<figure><figcaption>TPS (เต็ม 20)</figcaption><svg id="chartTPS" viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="TPS"></svg></figure>
+<figure><figcaption>MSPT (ms · เส้นประ 40 / 50)</figcaption><svg id="chartMSPT" viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="MSPT"></svg></figure>
+<figure><figcaption>ผู้เล่นออนไลน์</figcaption><svg id="chartPlayers" viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="Players"></svg></figure>
+<figure><figcaption>RAM ของ server (MiB)</figcaption><svg id="chartHeap" viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="RAM"></svg></figure>
+</div>
+</section>
+<section>
+<div class="card-head"><h2>ผู้เล่นออนไลน์</h2></div>
+<div class="scroll"><table><thead><tr><th>ผู้เล่น</th><th>Ping</th></tr></thead><tbody id="healthPlayers"></tbody></table></div>
+<p id="healthPlayersEmpty" class="empty" hidden>ไม่มีผู้เล่นออนไลน์</p>
+</section>
+{{end}}
+
 {{define "console"}}
 <section class="console-page">
 <div class="vm-head"><div class="card-head"><h2>คอนโซล RCON</h2><p class="hint">ส่งคำสั่ง Minecraft เข้า server ที่รันอยู่ผ่าน RCON (เฉพาะ 127.0.0.1 บน VM) · บันทึกชื่อคำสั่งใน audit</p></div></div>

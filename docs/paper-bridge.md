@@ -36,3 +36,7 @@ With LuckPerms installed (`softdepend`), the bridge also serves rank routes thro
 | `POST players/{uuid}/groups` `{group, action: set\|add\|remove, name?}` | `POST /v1/nodes/{id}/ranks` | Changes the groups, then reads them back; an unknown group is 422 |
 
 Verified on Paper 26.3 build 273 with LuckPerms 5.5.71: list, read of a never-joined player, set/add/remove read back (confirmed by `lp user … parent info`), unknown group 422, invalid body 400.
+
+## Health
+
+`GET /v1/health` (agent `/v1/paper/health`): TPS 1/5/15 min, MSPT avg/p95/max (last 100 ticks), players with ping, JVM heap, per-world loaded chunks/entities/tile entities, uptime and version. One short main-thread snapshot; read-only. The Panel samples it every minute (see health-th.md). Verified on Paper 26.3 build 273.

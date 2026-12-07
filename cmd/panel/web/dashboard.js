@@ -1,4 +1,9 @@
 'use strict';
+// Newest health sample per node (GET /v1/health/latest), refreshed every minute; {} without metrics:read.
+let healthLatest = {};
+const refreshHealth = () => Panel.api('/v1/health/latest').then((h) => (healthLatest = h)).catch(() => {});
+refreshHealth();
+setInterval(refreshHealth, 60000);
 // Dashboard: VM status cards from GET /v1/fleet/status; checks queue ordinary "metrics" jobs.
 const { $, bind, run } = Panel;
 const fleet = (path, method, body) => Panel.api('/v1/fleet/' + path, method, body);
@@ -51,6 +56,13 @@ function card(st) {
     if (!st.servers.length) ul.append(el('li', '', 'ยังไม่มี Minecraft server'));
     for (const sv of st.servers) {
       const li = el('li', '', sv.server + ' · ' + sv.platform + ' ' + sv.version + ' · :' + sv.port + ' · ' + (sv.active ? 'รันอยู่' : 'หยุดอยู่'));
+      // Health badge from the Panel's latest sample (the server's node is <vm>-<server>).
+      const h = healthLatest[st.host.id + '-' + sv.server];
+      if (sv.active && h?.ok) {
+        const b = el('span', 'health-badge', ' · TPS ' + h.tps.toFixed(1) + ' · MSPT ' + Math.round(h.mspt) + ' ms');
+        b.dataset.state = h.mspt < 40 ? 'ok' : h.mspt <= 50 ? 'warn' : 'bad';
+        li.append(b);
+      }
       li.dataset.active = String(sv.active);
       ul.append(li);
     }
