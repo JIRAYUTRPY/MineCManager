@@ -3,6 +3,7 @@ package agentapi
 import (
 	"encoding/json"
 	"errors"
+	"github.com/JIRAYUTRPY/MineCManager/internal/pluginmeta"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,9 @@ type pluginInfo struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	// Plugin is the name the JAR declares (plugin.yml / paper-plugin.yml), "" when it declares
+	// none. Always present, so the Panel can tell this agent from one that predates it.
+	Plugin string `json:"plugin"`
 }
 
 func pluginDirectory(root, name string) (string, error) {
@@ -54,7 +58,11 @@ func inspectPlugin(dir, name string) (pluginInfo, error) {
 	if err != nil {
 		return pluginInfo{}, err
 	}
-	return pluginInfo{Name: name, Size: int64(len(b)), SHA256: sum(b)}, nil
+	info := pluginInfo{Name: name, Size: int64(len(b)), SHA256: sum(b)}
+	if m, err := pluginmeta.Read(b); err == nil {
+		info.Plugin = m.Name
+	}
+	return info, nil
 }
 func (a agent) plugins(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

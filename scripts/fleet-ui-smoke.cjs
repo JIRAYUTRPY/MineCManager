@@ -254,6 +254,25 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => document.querySelector('#catalogList option')?.textContent.startsWith('LuckPerms'));
     await page.locator('#catalogInstall').click();
     await page.waitForFunction(() => document.querySelector('#message')?.textContent.includes('LuckPerms.jar: ติดตั้งแล้ว'));
+    // A plugin that lists only an older release of the line: hidden until the box is ticked, then
+    // badged; its plugin.yml needs NightCore, which is offered as a search before installing.
+    await page.locator('#catalogQuery').fill('excellent');
+    await page.waitForFunction(() => document.querySelector('#catalogInfo')?.textContent.includes('ลองติ๊ก'));
+    if (!(await page.locator('#catalogLineLabel').textContent()).includes('1.21.11')) throw Error('Line checkbox label');
+    await page.locator('#catalogLine').check();
+    await page.waitForFunction(() => document.querySelector('#catalogList option')?.textContent.includes('ExcellentEconomy') && document.querySelector('#catalogList option').textContent.includes('ระบุล่าสุด 1.21.10'));
+    await page.locator('#catalogInstall').click();
+    await page.waitForFunction(() => !document.querySelector('#catalogCheck').hidden && document.querySelector('#catalogCheck').textContent.includes('NightCore'));
+    const check = await page.locator('#catalogCheck').textContent();
+    if (!check.includes('ระบุล่าสุด 1.21.10') || !check.includes('PlaceholderAPI')) throw Error('Catalog check: ' + check);
+    if (process.env.MCM_SHOTS) await page.screenshot({ path: process.env.MCM_SHOTS + '/catalog-check.png', fullPage: true });
+    await page.locator('#catalogCheck button', { hasText: 'ค้นหา NightCore' }).click();
+    await page.waitForFunction(() => document.querySelector('#catalogQuery').value === 'NightCore' && document.querySelector('#catalogList option')?.textContent.startsWith('NightCore'));
+    await page.locator('#catalogQuery').fill('excellent');
+    await page.waitForFunction(() => document.querySelector('#catalogList option')?.textContent.startsWith('ExcellentEconomy'));
+    await page.locator('#catalogInstall').click();
+    await page.locator('#catalogProceed').click();
+    await page.waitForFunction(() => document.querySelector('#message')?.textContent.includes('ExcellentEconomy.jar: ติดตั้งแล้ว'));
     await page.goto(base + '/');
     await page.waitForFunction(() => document.querySelector('.vm-servers')?.textContent.includes('survival · paper 1.21.11'));
     // Server status page lists Fleet-installed servers with their controls.

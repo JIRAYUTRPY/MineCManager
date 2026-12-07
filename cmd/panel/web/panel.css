@@ -1288,6 +1288,14 @@ td button.ghost {
   opacity: 0.6;
 }
 
+/* Catalog: the check before installing (unlisted release, missing dependencies). */
+#catalogCheck .strong {
+  font-weight: 650;
+}
+#catalogCheck p {
+  margin: 0 0 var(--s2);
+}
+
 /* Sidebar footer: the running Panel build. */
 aside .build {
   margin: var(--s3) 0 0;

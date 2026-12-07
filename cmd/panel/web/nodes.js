@@ -66,11 +66,13 @@ let catalogItems = [],
 async function loadCatalog() {
   if (!$('catalogList') || !val('node')) return;
   const seq = ++catalogSeq,
-    q = val('catalogQuery');
+    q = val('catalogQuery'),
+    line = $('catalogLine').checked;
   $('catalogTarget').textContent = 'กำลังโหลดรายการ…';
+  $('catalogCheck').hidden = true;
   let data;
   try {
-    data = await Panel.api('/v1/' + nodePath() + 'catalog?q=' + encodeURIComponent(q));
+    data = await Panel.api('/v1/' + nodePath() + 'catalog?q=' + encodeURIComponent(q) + (line ? '&line=1' : ''));
   } catch (e) {
     if (seq !== catalogSeq) return;
     $('catalogTarget').textContent = 'โหลดแคตตาล็อกไม่ได้: ' + e.message;
@@ -81,37 +83,121 @@ async function loadCatalog() {
   if (seq !== catalogSeq) return;
   const t = data.target,
     what = t.kind === 'mod' ? 'mod (Fabric)' : 'ปลั๊กอิน';
+  catalogTargetInfo = t;
   $('catalogTarget').textContent =
     what + ' สำหรับ ' + t.platform + (t.version ? ' ' + t.version : '') + (t.known ? '' : ' (ไม่ทราบเวอร์ชันของ node นี้ แสดงทุกเวอร์ชัน)') + (q ? ' · ค้นหา “' + q + '”' : ' · เรียงตามยอดดาวน์โหลด');
+  // The release filter can widen to the server's version line only when its release is known.
+  $('catalogLineLabel').hidden = !t.version;
+  $('catalogLineText').textContent = 'แสดงปลั๊กอินที่ยังไม่ระบุว่ารองรับ ' + (t.version || 'เวอร์ชันนี้');
   catalogItems = data.items;
   $('catalogList').replaceChildren(
-    ...catalogItems.map((it) => new Option(it.title + ' · ' + it.downloads.toLocaleString() + ' ดาวน์โหลด', it.slug || it.id))
+    ...catalogItems.map(
+      (it) => new Option(it.title + ' · ' + it.downloads.toLocaleString() + ' ดาวน์โหลด' + (it.exact ? '' : ' · ⚠ ระบุล่าสุด ' + (it.listed || '?')), it.slug || it.id)
+    )
   );
   $('catalogInstall').disabled = catalogItems.length === 0;
   showCatalogItem();
 }
+let catalogTargetInfo = null;
 function showCatalogItem() {
-  const it = catalogItems.find((x) => (x.slug || x.id) === $('catalogList').value);
-  $('catalogInfo').textContent = it ? it.description : 'ไม่พบรายการที่ตรงกับ node นี้';
+  const it = catalogItems.find((x) => (x.slug || x.id) === $('catalogList').value),
+    v = catalogTargetInfo?.version;
+  $('catalogCheck').hidden = true;
+  if (!it) {
+    $('catalogInfo').textContent =
+      v && !$('catalogLine').checked
+        ? 'ไม่พบรายการที่ระบุว่ารองรับ ' + v + ' · ลองติ๊ก “แสดงปลั๊กอินที่ยังไม่ระบุว่ารองรับ ' + v + '”'
+        : 'ไม่พบรายการที่ตรงกับ node นี้';
+    return;
+  }
+  $('catalogInfo').textContent = it.description + (it.exact ? '' : ' · ⚠ ผู้เขียนยังไม่ระบุว่ารองรับ ' + v + ' (ระบุล่าสุด ' + (it.listed || '?') + ')');
 }
 let catalogTimer;
 $('catalogQuery')?.addEventListener('input', () => {
   clearTimeout(catalogTimer);
   catalogTimer = setTimeout(run(loadCatalog), 400);
 });
+$('catalogLine')?.addEventListener('change', run(loadCatalog));
 $('catalogList')?.addEventListener('change', showCatalogItem);
+const skippedCheck = {
+  old_agent: 'agent ของ node นี้ยังเก่า บอกชื่อปลั๊กอินที่ติดตั้งไม่ได้ · อัปเดต agent เพื่อเปิดการตรวจ',
+  fabric: 'mod ของ Fabric ไม่ได้ตรวจ dependency',
+  unavailable: 'อ่านรายการปลั๊กอินของ node ไม่ได้'
+};
+// The install plan (a dry run) is checked before anything stops: a version the author did not
+// list, or plugins the JAR needs that are missing, are shown with ติดตั้งต่อ / ยกเลิก.
 bind('catalogInstall', async () => {
   const project = $('catalogList').value,
-    title = $('catalogList').selectedOptions[0]?.textContent.split(' · ')[0];
+    title = $('catalogList').selectedOptions[0]?.textContent.split(' · ')[0],
+    line = $('catalogLine').checked;
   if (!project) throw Error('เลือกปลั๊กอินก่อน');
+  $('catalogCheck').hidden = true;
+  const plan = await Panel.api('/v1/' + nodePath() + 'catalog', 'POST', { project, line, dry_run: true });
+  const first = plan.results[0];
+  if (first.status === 'failed') throw Error(title + ': ' + first.error);
+  const v = plan.target.version,
+    deps = plan.dependencies,
+    unlisted = plan.results.filter((r) => r.status === 'planned' && !r.exact),
+    skipped = deps.check === 'skipped' ? skippedCheck[deps.reason] || deps.note : '';
+  if (!unlisted.length && !deps.missing.length) {
+    const note = (deps.optional.length ? '\nใช้ร่วมกับปลั๊กอินเหล่านี้ได้ (ไม่บังคับ): ' + deps.optional.join(', ') : '') + (skipped ? '\nไม่ได้ตรวจ dependency: ' + skipped : '');
+    return installFromCatalog(project, line, title, note);
+  }
+  const box = $('catalogCheck'),
+    p = (text, cls) => {
+      const el = document.createElement('p');
+      el.textContent = text;
+      if (cls) el.className = cls;
+      return el;
+    };
+  box.replaceChildren(p('ตรวจก่อนติดตั้ง ' + title, 'strong'));
+  for (const r of unlisted) box.append(p('⚠ ผู้เขียนยังไม่ระบุว่า ' + r.file + ' (' + r.version + ') รองรับ ' + v + ' · ระบุล่าสุด ' + (r.listed || '?') + ' · อาจใช้ไม่ได้ ถ้ามีปัญหาลบหรือคืนค่าได้ที่ส่วน “ปลั๊กอินของคุณเอง”'));
+  if (deps.missing.length) {
+    box.append(p('⚠ ปลั๊กอินนี้ต้องใช้ปลั๊กอินที่ยังไม่ได้ติดตั้ง: ' + deps.missing.join(', ') + ' · ติดตั้งให้ครบก่อน มิฉะนั้นจะไม่ทำงาน'));
+    const finds = document.createElement('div');
+    finds.className = 'toolbar';
+    for (const name of deps.missing) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'ค้นหา ' + name;
+      b.onclick = run(async () => {
+        box.hidden = true;
+        $('catalogQuery').value = name;
+        await loadCatalog();
+      });
+      finds.append(b);
+    }
+    box.append(finds);
+  }
+  if (deps.optional.length) box.append(p('ใช้ร่วมกับปลั๊กอินเหล่านี้ได้ (ไม่บังคับ): ' + deps.optional.join(', '), 'hint'));
+  if (skipped) box.append(p('ไม่ได้ตรวจ dependency: ' + skipped, 'hint'));
+  const actions = document.createElement('div'),
+    go = document.createElement('button'),
+    cancel = document.createElement('button');
+  actions.className = 'toolbar';
+  go.type = cancel.type = 'button';
+  go.className = 'primary';
+  go.id = 'catalogProceed';
+  go.textContent = 'ติดตั้งต่อ';
+  cancel.textContent = 'ยกเลิก';
+  go.onclick = run(async () => {
+    box.hidden = true;
+    await installFromCatalog(project, line, title, '', true);
+  });
+  cancel.onclick = () => (box.hidden = true);
+  actions.append(go, cancel);
+  box.append(actions);
+  box.hidden = false;
+});
+async function installFromCatalog(project, line, title, note, confirmed = false) {
   const status = await Panel.api('/v1/' + nodePath() + 'status');
   const running = status.state === 'active';
-  if (running && !(await Panel.ask(title + ': ต้องหยุด server ก่อนติดตั้ง · หยุด → ติดตั้ง → เริ่ม server ใหม่ เลยไหม?'))) return;
-  if (!running && !(await Panel.ask('ติดตั้ง ' + title + ' บน ' + val('node') + '?'))) return;
+  if (running && !(await Panel.ask(title + ': ต้องหยุด server ก่อนติดตั้ง · หยุด → ติดตั้ง → เริ่ม server ใหม่ เลยไหม?' + note))) return;
+  if (!running && !confirmed && !(await Panel.ask('ติดตั้ง ' + title + ' บน ' + val('node') + '?' + note))) return;
   if (running) await Panel.api('/v1/' + nodePath() + 'actions', 'POST', { action: 'stop' });
   let res;
   try {
-    res = await Panel.api('/v1/' + nodePath() + 'catalog', 'POST', { project });
+    res = await Panel.api('/v1/' + nodePath() + 'catalog', 'POST', { project, line });
   } finally {
     if (running) await Panel.api('/v1/' + nodePath() + 'actions', 'POST', { action: 'start' });
   }
@@ -119,7 +205,7 @@ bind('catalogInstall', async () => {
   const word = { installed: 'ติดตั้งแล้ว', present: 'มีอยู่แล้ว', failed: 'ไม่สำเร็จ' };
   Panel.message(res.results.map((r) => r.file + ': ' + word[r.status] + (r.error ? ' (' + r.error + ')' : '')).join(' · '));
   await loadPlugins();
-});
+}
 function nodeSelected() {
   run(loadPlugins)();
   run(loadCatalog)();

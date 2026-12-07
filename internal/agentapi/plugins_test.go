@@ -29,8 +29,12 @@ func TestPluginUploadAndList(t *testing.T) {
 	rec = httptest.NewRecorder()
 	a.plugins(rec, httptest.NewRequest(http.MethodGet, "/v1/plugins", nil))
 	var items []pluginInfo
-	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 1 || items[0].Name != "Test.jar" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 1 || items[0].Name != "Test.jar" || items[0].Plugin != "Example" {
 		t.Fatalf("bad list: %s, %v", rec.Body.String(), err)
+	}
+	// The declared name is always sent (the Panel tells old agents apart by its absence).
+	if !strings.Contains(rec.Body.String(), `"plugin":"Example"`) {
+		t.Fatalf("plugin field missing: %s", rec.Body.String())
 	}
 }
 func TestPluginRejectsTraversalAndSymlinks(t *testing.T) {
