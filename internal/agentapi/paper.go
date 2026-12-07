@@ -15,7 +15,7 @@ var playerInventoryRoute = regexp.MustCompile(`^players/[0-9a-fA-F]{8}-[0-9a-fA-
 
 func (a agent) paper(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/paper/")
-	valid := r.Method == "GET" && (path == "players" || path == "resources" || path == "groups" || playerGroupsRoute.MatchString(path) || playerInventoryRoute.MatchString(path) && strings.HasSuffix(path, "/inventory"))
+	valid := r.Method == "GET" && (path == "players" || path == "resources" || path == "health" || path == "groups" || playerGroupsRoute.MatchString(path) || playerInventoryRoute.MatchString(path) && strings.HasSuffix(path, "/inventory"))
 	if r.Method == "PUT" && playerInventoryRoute.MatchString(path) && !strings.HasSuffix(path, "/inventory") {
 		valid = true
 	}

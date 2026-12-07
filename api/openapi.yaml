@@ -1090,6 +1090,72 @@ paths:
         in: path
         required: true
         schema: *id001
+  /v1/nodes/{nodeId}/health:
+    get:
+      summary: Live server health (Paper bridge) and the VM metrics of the node's agent
+      operationId: get__v1_nodes_nodeId_health
+      x-required-scope: metrics:read
+      description: Not audited (read-only, polled). bridge is null with bridge_error when the Paper bridge does not answer; vm still comes from the agent.
+      parameters:
+      - {name: nodeId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Live health
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  node: {type: string}
+                  bridge:
+                    type: object
+                    nullable: true
+                    properties:
+                      tps: {type: array, items: {type: number}, description: '1, 5 and 15 minutes'}
+                      mspt: {type: object, properties: {avg: {type: number}, p95: {type: number}, max: {type: number}}, description: Milliseconds per tick (p95 and max of the last 100 ticks)}
+                      players: {type: object, properties: {online: {type: integer}, max: {type: integer}, list: {type: array, items: {type: object, properties: {uuid: {type: string}, name: {type: string}, ping: {type: integer}}}}}}
+                      heap: {type: object, properties: {used: {type: integer}, committed: {type: integer}, max: {type: integer}}}
+                      worlds: {type: array, items: {type: object, properties: {name: {type: string}, chunks: {type: integer}, entities: {type: integer}, tile_entities: {type: integer}}}}
+                      uptime_seconds: {type: integer}
+                      version: {type: string}
+                      observed_at: {type: string, format: date-time}
+                  bridge_error: {type: string}
+                  vm: {type: object, nullable: true, description: The agent's /v1/metrics}
+        '403':
+          description: Missing metrics:read or node restriction
+  /v1/nodes/{nodeId}/health/history:
+    get:
+      summary: Health history sampled by the Panel every minute
+      operationId: get__v1_nodes_nodeId_health_history
+      x-required-scope: metrics:read
+      description: 24h = one sample per minute; 7d = 5-minute buckets with averages plus the worst TPS (tps_min) and MSPT p95 (mspt_max). ok false = the bridge did not answer (draw a gap).
+      parameters:
+      - {name: nodeId, in: path, required: true, schema: {type: string}}
+      - {name: range, in: query, schema: {type: string, enum: [24h, 7d]}}
+      responses:
+        '200':
+          description: Points, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  range: {type: string}
+                  step: {type: integer, description: Seconds between points}
+                  points: {type: array, items: {$ref: '#/components/schemas/HealthSample'}}
+  /v1/health/latest:
+    get:
+      summary: The newest health sample (last 3 minutes) of every node the caller may read
+      operationId: get__v1_health_latest
+      x-required-scope: metrics:read
+      responses:
+        '200':
+          description: Node ID → sample
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {$ref: '#/components/schemas/HealthSample'}
   /v1/nodes/{nodeId}/catalog:
     parameters:
     - name: nodeId
@@ -2034,6 +2100,20 @@ components:
         type: string
         pattern: '^[A-Za-z0-9_.:@/-]{1,128}$'
   schemas:
+    HealthSample:
+      type: object
+      properties:
+        at: {type: integer, description: Unix seconds}
+        ok: {type: boolean}
+        tps: {type: number}
+        tps_min: {type: number}
+        mspt: {type: number}
+        mspt_max: {type: number}
+        players: {type: number}
+        heap_used: {type: integer}
+        heap_max: {type: integer}
+        chunks: {type: number}
+        entities: {type: number}
     Rank:
       type: object
       properties:
@@ -2289,7 +2369,7 @@ components:
           description: Optional custom secret; omitted means cryptographically generated.
         scopes:
           type: array
-          description: 'Scopes: admin:fleet, admin:keys, admin:nodes, audit:read, nodes:read, nodes:control, plugins:read, plugins:write, configs:read, configs:write, backups:read, backups:write, backups:restore, players:read, inventory:read, inventory:write, resources:read, whitelist:read, whitelist:write, rcon:execute, ranks:read, ranks:write'
+          description: 'Scopes: admin:fleet, admin:keys, admin:nodes, audit:read, nodes:read, nodes:control, plugins:read, plugins:write, configs:read, configs:write, backups:read, backups:write, backups:restore, players:read, inventory:read, inventory:write, resources:read, whitelist:read, whitelist:write, rcon:execute, ranks:read, ranks:write, metrics:read'
           items: *id001
         nodes:
           type: array

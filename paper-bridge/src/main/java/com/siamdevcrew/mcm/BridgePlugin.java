@@ -10,6 +10,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Item;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -71,6 +72,8 @@ public final class BridgePlugin extends JavaPlugin {
             String method = exchange.getRequestMethod();
             if (method.equals("GET") && path.equals("/v1/players")) {
                 send(exchange, 200, onMain(() -> Bukkit.getOnlinePlayers().stream().map(p -> Map.of("uuid", p.getUniqueId().toString(), "name", p.getName())).toList()));
+            } else if (method.equals("GET") && path.equals("/v1/health")) {
+                send(exchange, 200, onMain(this::health));
             } else if (method.equals("GET") && path.equals("/v1/resources")) {
                 send(exchange, 200, onMain(this::resources));
             } else if (method.equals("GET") && path.equals("/v1/groups")) {
@@ -158,6 +161,28 @@ public final class BridgePlugin extends JavaPlugin {
         player.getInventory().setItem(slot,next);player.saveData();
         return describe(next,slot);
     }
+    /** Server health: one short main-thread snapshot (TPS, tick times, players, heap, worlds). */
+    private Map<String,Object> health() {
+        Map<String,Object> out=new LinkedHashMap<>();
+        double[] tps=Bukkit.getTPS();
+        out.put("tps",List.of(round(tps[0]),round(tps[1]),round(tps[2])));
+        long[] ticks=Bukkit.getTickTimes().clone();java.util.Arrays.sort(ticks);
+        double p95=ticks.length==0?0:ticks[Math.min(ticks.length-1,(int)Math.ceil(ticks.length*0.95)-1)]/1e6, max=ticks.length==0?0:ticks[ticks.length-1]/1e6;
+        out.put("mspt",Map.of("avg",round(Bukkit.getAverageTickTime()),"p95",round(p95),"max",round(max)));
+        List<Map<String,Object>> players=new ArrayList<>();
+        for(Player p:Bukkit.getOnlinePlayers())players.add(Map.of("uuid",p.getUniqueId().toString(),"name",p.getName(),"ping",p.getPing()));
+        out.put("players",Map.of("online",players.size(),"max",Bukkit.getMaxPlayers(),"list",players));
+        Runtime rt=Runtime.getRuntime();
+        out.put("heap",Map.of("used",rt.totalMemory()-rt.freeMemory(),"committed",rt.totalMemory(),"max",rt.maxMemory()));
+        List<Map<String,Object>> worlds=new ArrayList<>();
+        for(World w:Bukkit.getWorlds())worlds.add(Map.of("name",w.getName(),"chunks",w.getLoadedChunks().length,"entities",w.getEntityCount(),"tile_entities",w.getTileEntityCount()));
+        out.put("worlds",worlds);
+        out.put("uptime_seconds",java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime()/1000);
+        out.put("version",Bukkit.getVersion());
+        out.put("observed_at",Instant.now().toString());
+        return out;
+    }
+    private static double round(double v){return Math.round(v*100)/100.0;}
     private Map<String,Object> resources() {
         // This is an explicitly bounded view of loaded entities and online inventories,
         // not an assertion about unloaded chunks, offline players or container contents.

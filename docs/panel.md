@@ -17,6 +17,7 @@ Open the Panel through a loopback SSH tunnel or HTTPS reverse proxy. On the firs
 | whitelist:read / whitelist:write | Fleet servers' whitelist (`/v1/nodes/{node}/whitelist`): read, add real Minecraft accounts (Mojang-verified) and remove; respects node restrictions |
 | rcon:execute | One console command over loopback RCON on a Fleet server (`/v1/nodes/{node}/rcon`); keys may limit commands with `rcon_commands` (first word) and nodes |
 | ranks:read / ranks:write | LuckPerms groups through the Paper bridge's LuckPerms API (`/v1/nodes/{node}/ranks`: list groups, read a player's groups, set/add/remove with the result read back); players are Mojang-verified and keys may limit groups with `rank_groups` |
+| metrics:read | Server health: live `/v1/nodes/{node}/health` (Paper bridge + VM metrics), `/health/history?range=24h|7d` and `/v1/health/latest`; the Panel samples every bridge each minute into metrics.sqlite3 (24 h raw, 7 d 5-minute rollups). Not audited (read-only polling) |
 
 Any API key may carry `allowed_ips` (addresses or CIDRs it may be used from). Requests may send `X-MCM-On-Behalf-Of` (who a service acted for); it is written to every audit event of the request, never used for authorization.
 | admin:fleet | Fleet VM and cloud administration |

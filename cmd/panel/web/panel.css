@@ -1296,6 +1296,81 @@ td button.ghost {
   margin: 0 0 var(--s2);
 }
 
+/* Server health page */
+.health-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr));
+  gap: var(--s3);
+}
+.health-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.health-tile span,
+.health-tile small {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.health-tile strong {
+  font-size: 1.4rem;
+}
+.health-tile[data-state='ok'] strong,
+.health-badge[data-state='ok'] {
+  color: var(--ok);
+}
+.health-tile[data-state='warn'] strong,
+.health-badge[data-state='warn'] {
+  color: var(--warn);
+}
+.health-tile[data-state='bad'] strong,
+.health-badge[data-state='bad'] {
+  color: var(--danger);
+}
+.health-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: var(--s4);
+}
+.health-charts figure {
+  margin: 0;
+}
+.health-charts figcaption {
+  margin-bottom: var(--s1);
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.health-charts svg {
+  width: 100%;
+  height: 160px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+.health-charts .line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.health-charts .line.faint {
+  stroke-opacity: 0.4;
+}
+.health-charts .guide {
+  stroke: var(--warn);
+  stroke-dasharray: 4 4;
+  stroke-opacity: 0.6;
+  vector-effect: non-scaling-stroke;
+}
+.health-charts .axis {
+  fill: var(--text-3);
+  font-size: 12px;
+}
+
 /* Sidebar footer: the running Panel build. */
 aside .build {
   margin: var(--s3) 0 0;
