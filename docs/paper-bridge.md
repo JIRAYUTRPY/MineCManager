@@ -40,3 +40,9 @@ Verified on Paper 26.3 build 273 with LuckPerms 5.5.71: list, read of a never-jo
 ## Health
 
 `GET /v1/health` (agent `/v1/paper/health`): TPS 1/5/15 min, MSPT avg/p95/max (last 100 ticks), players with ping, JVM heap, per-world loaded chunks/entities/tile entities, uptime and version. One short main-thread snapshot; read-only. The Panel samples it every minute (see health-th.md). Verified on Paper 26.3 build 273.
+
+## Offline inventory
+
+`GET players/{uuid}/inventory` answers live while the player is online (`"source": "live"`, with `sha256` per main slot for edits) and otherwise the newest snapshot (`"source": "snapshot"`, `captured_at`, read-only, no `sha256`). Both include `ender_chest` (27 slots, always read-only) and per item `enchantments`, `stored_enchantments` (books), `damage`/`max_damage` and `lore` when set. No snapshot yet → 404 `{"code": "no_snapshot"}`; a PUT for an offline player → 404 `{"code": "offline"}`.
+
+Snapshots are collected on the main thread and written off it, one JSON file per UUID in `plugins/MineCManagerBridge/snapshots/` (atomic replace), on quit, every 5 minutes for online players and on server stop. Files not refreshed for 180 days are deleted when the plugin starts. There is no backfill: a player gets a snapshot the next time they leave. Shulker box and bundle contents are not included.

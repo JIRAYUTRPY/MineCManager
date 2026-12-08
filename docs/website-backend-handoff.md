@@ -74,21 +74,29 @@ GET /v1/nodes/{node}/ranks/{player}                        # player: ชื่�
 - **สิ่งที่ server ต้องมี:** Paper bridge (ติดตั้งมากับ VM agent สำหรับ Paper 1.21.x และ 26.x) และ LuckPerms และ server ต้องรันอยู่
 - ใช้ `GET /v1/nodes/{node}/ranks` แสดงตัวเลือกกลุ่มในเว็บได้ แต่ยังต้องกรองให้เหลือเฉพาะกลุ่มใน `RANK_GROUPS`
 
-**Inventory (Paper bridge):** ผู้เล่นต้องออนไลน์
+**Inventory (Paper bridge):** อ่านได้ทั้งตอนออนไลน์ (สด) และออฟไลน์ (สำเนาล่าสุด อ่านอย่างเดียว) ส่วนการแก้ไขทำได้เฉพาะตอนออนไลน์
 ```http
 GET /v1/nodes/{node}/paper/players                         # scope players:read
 → 200 [{"uuid": "...", "name": "Notch"}]                   # ผู้เล่นที่ออนไลน์
 
 GET /v1/nodes/{node}/paper/players/{uuid}/inventory        # scope inventory:read
-→ 200 {"uuid": "...", "name": "Notch", "observed_at": "2026-12-05T10:00:00Z",
-       "slots": [{"slot": 0, "material": "DIAMOND_SWORD", "amount": 1, "display_name": "Excalibur", "sha256": "<hex>"},
-                 {"slot": 1, "material": "AIR", "amount": 0, "sha256": "<hex>"}, ...]}   # ครบ 41 slot (0–40), slot ว่างเป็น AIR
+→ 200 {"uuid": "...", "name": "Notch",
+       "source": "live",                       # ออฟไลน์: "snapshot" และใช้ "captured_at" แทน "observed_at"
+       "observed_at": "2026-12-05T10:00:00Z",
+       "slots": [{"slot": 0, "material": "DIAMOND_SWORD", "amount": 1, "display_name": "Excalibur",
+                  "enchantments": {"sharpness": 5}, "damage": 12, "max_damage": 1561, "lore": ["..."], "sha256": "<hex>"},
+                 {"slot": 1, "material": "AIR", "amount": 0, "sha256": "<hex>"}, ...],   # ครบ 41 slot: 0–8 hotbar, 9–35 กระเป๋า, 36–39 เกราะ (รองเท้า→หมวก), 40 มือซ้าย
+       "ender_chest": [{"slot": 0, "material": "ENCHANTED_BOOK", "amount": 1, "stored_enchantments": {"mending": 1}}, ...]}   # 27 slot อ่านอย่างเดียว ไม่มี sha256
+→ 404 {"error": "...", "code": "no_snapshot"}   # ออฟไลน์และยังไม่มีสำเนา (สำเนาแรกเกิดตอนผู้เล่นออกจากเกมครั้งถัดไป)
 
 PUT /v1/nodes/{node}/paper/players/{uuid}/inventory/{slot}  # scope inventory:write, slot 0–40
 If-Match: "<sha256 ของ slot นั้นจากการอ่านล่าสุด>"           # ต้องมีเครื่องหมายคำพูด
 {"material": "DIAMOND", "amount": 2, "display_name": "ชื่อ (ไม่บังคับ, ≤128)", "lore": ["≤16 บรรทัด, ≤256 ตัวต่อบรรทัด"]}
 → 200 {"slot": 3, "material": "DIAMOND", "amount": 2, "sha256": "<hex ใหม่>"}
+→ 404 {"error": "player must be online", "code": "offline"}   # แก้สำเนาไม่ได้ (กันของซ้ำ)
 ```
+- **สำเนาออฟไลน์:** เก็บตอนผู้เล่นออกจากเกม, ทุก 5 นาทีระหว่างออนไลน์ และตอนปิด server ลบเมื่อไม่ได้อัปเดตเกิน 180 วัน ไม่รวมของใน shulker box หรือ bundle
+- `sha256` มีเฉพาะ slot หลักตอน `"source": "live"` ส่วน ender chest และสำเนาไม่มี เพราะแก้ไม่ได้
 - `material` เป็นชื่อ Bukkit Material ตัวพิมพ์ใหญ่ (`^[A-Z_]{1,80}$`) และ `amount` ต้องอยู่ระหว่าง 0 ถึงจำนวนซ้อนสูงสุดของไอเทมนั้น
 - ล้าง slot ด้วย `{"material": "AIR", "amount": 0}`
 - `uuid` ต้องเป็นรูปแบบมีขีด

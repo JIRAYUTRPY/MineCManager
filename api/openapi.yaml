@@ -1048,19 +1048,30 @@ paths:
                 properties:
                   uuid: *id001
                   name: *id001
-                  observed_at: *id001
+                  source:
+                    type: string
+                    enum: [live, snapshot]
+                    description: live while the player is online; otherwise the newest snapshot (read-only), taken on quit, every 5 minutes while online and on server stop
+                  observed_at:
+                    type: string
+                    format: date-time
+                    description: live only
+                  captured_at:
+                    type: string
+                    format: date-time
+                    description: snapshot only
                   slots:
                     type: array
+                    description: 41 slots - 0-8 hotbar, 9-35 main, 36-39 armor (boots, leggings, chestplate, helmet), 40 offhand; empty is AIR with amount 0
                     items:
-                      type: object
-                      properties:
-                        slot:
-                          type: integer
-                        material: *id001
-                        amount:
-                          type: integer
-                        display_name: *id001
-                        sha256: *id001
+                      $ref: '#/components/schemas/InventoryItem'
+                  ender_chest:
+                    type: array
+                    description: 27 slots, read-only (no sha256)
+                    items:
+                      $ref: '#/components/schemas/InventoryItem'
+        '404':
+          description: 'code "no_snapshot": the player is offline and has no snapshot yet (taken when they next leave the game)'
         '400':
           description: Invalid request
         '403':
@@ -2100,6 +2111,19 @@ components:
         type: string
         pattern: '^[A-Za-z0-9_.:@/-]{1,128}$'
   schemas:
+    InventoryItem:
+      type: object
+      properties:
+        slot: {type: integer}
+        material: {type: string}
+        amount: {type: integer}
+        sha256: {type: string, description: 'Live main slots only - the If-Match of PUT …/inventory/{slot}'}
+        display_name: {type: string}
+        enchantments: {type: object, additionalProperties: {type: integer}, description: 'Enchantment key → level, e.g. {"sharpness": 5}'}
+        stored_enchantments: {type: object, additionalProperties: {type: integer}, description: Enchanted books}
+        damage: {type: integer}
+        max_damage: {type: integer}
+        lore: {type: array, items: {type: string}}
     HealthSample:
       type: object
       properties:

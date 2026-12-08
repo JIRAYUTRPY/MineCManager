@@ -26,10 +26,11 @@ import java.util.concurrent.*;
 import java.util.function.Supplier;
 
 /** Bukkit access happens exclusively on the server thread. HTTP never executes commands. */
-public final class BridgePlugin extends JavaPlugin {
+public final class BridgePlugin extends JavaPlugin implements org.bukkit.event.Listener {
     private final Gson gson = new Gson();
     private HttpServer server;
     private ThreadPoolExecutor workers;
+    private SnapshotStore snapshots;
     private byte[] authorization;
 
     @Override public void onEnable() {
@@ -49,11 +50,32 @@ public final class BridgePlugin extends JavaPlugin {
         } catch (IOException e) {
             getLogger().severe("Cannot bind local bridge: " + e.getMessage());
             getServer().getPluginManager().disablePlugin(this);
+            return;
         }
+        // Offline inventory: snapshots on quit, every 5 minutes for online players, and on disable.
+        try {
+            snapshots = new SnapshotStore(getDataFolder().toPath().resolve("snapshots"), getLogger());
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                try { int n = snapshots.prune(java.time.Duration.ofDays(180), Instant.now()); if (n > 0) getLogger().info("Removed " + n + " inventory snapshots older than 180 days"); }
+                catch (IOException e) { getLogger().warning("Snapshot prune failed: " + e.getMessage()); }
+            });
+            getServer().getPluginManager().registerEvents(this, this);
+            Bukkit.getScheduler().runTaskTimer(this, () -> { for (Player p : Bukkit.getOnlinePlayers()) snapshots.save(p.getUniqueId(), snapshot(p)); }, 6000L, 6000L);
+        } catch (IOException e) {
+            getLogger().warning("Offline inventory snapshots disabled: " + e.getMessage());
+        }
+    }
+    @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        if (snapshots != null) snapshots.save(event.getPlayer().getUniqueId(), snapshot(event.getPlayer()));
     }
     @Override public void onDisable() {
         if (server != null) server.stop(0);
         if (workers != null) workers.shutdownNow();
+        if (snapshots != null) {
+            snapshots.close();
+            for (Player p : Bukkit.getOnlinePlayers()) snapshots.write(p.getUniqueId(), snapshot(p));
+        }
     }
     private void send(HttpExchange exchange, int status, Object value) throws IOException {
         byte[] bytes = gson.toJson(value).getBytes(StandardCharsets.UTF_8);
@@ -93,7 +115,12 @@ public final class BridgePlugin extends JavaPlugin {
                 if (parts.length < 5 || !parts[1].equals("v1") || !parts[2].equals("players") || !parts[4].equals("inventory")) throw new Failure(404, "route not found");
                 UUID uuid = UUID.fromString(parts[3]);
                 if (method.equals("GET") && parts.length == 5) {
-                    send(exchange, 200, onMain(() -> inventory(player(uuid))));
+                    // Online: live. Offline: the newest snapshot (read-only), or 404 no_snapshot.
+                    Map<String,Object> live = onMain(() -> { Player p = Bukkit.getPlayer(uuid); return p == null ? null : inventory(p); });
+                    if (live != null) { send(exchange, 200, live); return; }
+                    JsonObject snap = snapshots == null ? null : snapshots.read(uuid);
+                    if (snap == null) throw new Failure(404, "no inventory snapshot for this player yet; it is taken when they next leave the game", "no_snapshot");
+                    send(exchange, 200, snap);
                 } else if (method.equals("PUT") && parts.length == 6) {
                     int slot = Integer.parseInt(parts[5]);
                     if (slot < 0 || slot > 40) throw new Failure(400, "slot must be 0..40");
@@ -105,7 +132,7 @@ public final class BridgePlugin extends JavaPlugin {
                     send(exchange, 200, onMain(() -> replace(player(uuid), slot, expected, input)));
                 } else throw new Failure(405, "method not allowed");
             }
-        } catch (Failure e) { send(exchange, e.status, Map.of("error", e.getMessage())); }
+        } catch (Failure e) { send(exchange, e.status, e.code == null ? Map.of("error", e.getMessage()) : Map.of("error", e.getMessage(), "code", e.code)); }
         catch (RankService.Refused e) { send(exchange, e.status, Map.of("error", e.getMessage())); }
         catch (java.util.concurrent.TimeoutException e) { send(exchange, 503, Map.of("error", "LuckPerms did not answer in time; inspect the rank before retrying")); }
         catch (IllegalArgumentException | IllegalStateException | com.google.gson.JsonParseException e) { send(exchange, 400, Map.of("error", "invalid request")); }
@@ -130,22 +157,42 @@ public final class BridgePlugin extends JavaPlugin {
         if (r == null) ranks = r = (RankService) Class.forName("com.siamdevcrew.mcm.LuckPermsRanks").getDeclaredConstructor().newInstance();
         return r;
     }
-    private Player player(UUID id) { Player p=Bukkit.getPlayer(id); if(p==null)throw new Failure(404,"player must be online");return p; }
+    private Player player(UUID id) { Player p=Bukkit.getPlayer(id); if(p==null)throw new Failure(404,"player must be online","offline");return p; }
     private String hash(ItemStack item) {
         try { byte[] bytes = item == null || item.getType().isAir() ? new byte[0] : item.serializeAsBytes();return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch (Exception e) { throw new IllegalStateException(e); }
     }
-    private Map<String,Object> describe(ItemStack item,int slot) {
-        Map<String,Object> out=new LinkedHashMap<>();out.put("slot",slot);out.put("sha256",hash(item));
+    private Map<String,Object> describe(ItemStack item,int slot) { return describe(item,slot,true); }
+    /** One slot: material, amount and, when set, display name, enchantments, stored enchantments
+     *  (books), damage and lore. sha256 (the If-Match of a live edit) only where edits are allowed. */
+    private Map<String,Object> describe(ItemStack item,int slot,boolean withHash) {
+        Map<String,Object> out=new LinkedHashMap<>();out.put("slot",slot);if(withHash)out.put("sha256",hash(item));
         if(item==null||item.getType().isAir()){out.put("material","AIR");out.put("amount",0);return out;}
         out.put("material",item.getType().name());out.put("amount",item.getAmount());
-        ItemMeta meta=item.getItemMeta();if(meta!=null&&meta.hasDisplayName())out.put("display_name",PlainTextComponentSerializer.plainText().serialize(meta.displayName()));
+        ItemMeta meta=item.getItemMeta();if(meta==null)return out;
+        PlainTextComponentSerializer plain=PlainTextComponentSerializer.plainText();
+        if(meta.hasDisplayName())out.put("display_name",plain.serialize(meta.displayName()));
+        if(!meta.getEnchants().isEmpty())out.put("enchantments",enchants(meta.getEnchants()));
+        if(meta instanceof org.bukkit.inventory.meta.EnchantmentStorageMeta book&&book.hasStoredEnchants())out.put("stored_enchantments",enchants(book.getStoredEnchants()));
+        if(meta instanceof org.bukkit.inventory.meta.Damageable d&&item.getType().getMaxDurability()>0){out.put("damage",d.getDamage());out.put("max_damage",(int)item.getType().getMaxDurability());}
+        if(meta.hasLore()&&meta.lore()!=null)out.put("lore",meta.lore().stream().map(plain::serialize).toList());
         return out;
     }
-    private Map<String,Object> inventory(Player player) {
-        List<Map<String,Object>> slots=new ArrayList<>();for(int i=0;i<player.getInventory().getSize();i++)slots.add(describe(player.getInventory().getItem(i),i));
-        return Map.of("uuid",player.getUniqueId().toString(),"name",player.getName(),"observed_at",Instant.now().toString(),"slots",slots);
+    private static Map<String,Integer> enchants(Map<org.bukkit.enchantments.Enchantment,Integer> in) {
+        Map<String,Integer> out=new TreeMap<>();in.forEach((e,l)->out.put(e.getKey().getKey(),l));return out;
     }
+    /** slots 0–40 (0–8 hotbar, 9–35 main, 36–39 armor boots→helmet, 40 offhand) and the ender chest (read-only). */
+    private Map<String,Object> contents(Player player,boolean live) {
+        List<Map<String,Object>> slots=new ArrayList<>();for(int i=0;i<player.getInventory().getSize();i++)slots.add(describe(player.getInventory().getItem(i),i,live));
+        List<Map<String,Object>> ender=new ArrayList<>();for(int i=0;i<player.getEnderChest().getSize();i++)ender.add(describe(player.getEnderChest().getItem(i),i,false));
+        Map<String,Object> out=new LinkedHashMap<>();
+        out.put("uuid",player.getUniqueId().toString());out.put("name",player.getName());
+        out.put("source",live?"live":"snapshot");out.put(live?"observed_at":"captured_at",Instant.now().toString());
+        out.put("slots",slots);out.put("ender_chest",ender);
+        return out;
+    }
+    private Map<String,Object> inventory(Player player) { return contents(player,true); }
+    private Map<String,Object> snapshot(Player player) { return contents(player,false); }
     private Map<String,Object> replace(Player player,int slot,String expected,JsonObject input) {
         if(expected==null||!expected.equals("\""+hash(player.getInventory().getItem(slot))+"\""))throw new Failure(412,"slot changed; read inventory again");
         if(!input.has("material")||!input.has("amount"))throw new Failure(400,"material and amount required");
@@ -196,5 +243,5 @@ public final class BridgePlugin extends JavaPlugin {
         }
         return Map.of("observed_at",Instant.now().toString(),"scope","loaded_ground_items_and_online_inventories","truncated",truncated,"ground",ground,"players",players);
     }
-    private static final class Failure extends RuntimeException { final int status;Failure(int status,String message){super(message);this.status=status;} }
+    private static final class Failure extends RuntimeException { final int status;final String code;Failure(int status,String message){this(status,message,null);}Failure(int status,String message,String code){super(message);this.status=status;this.code=code;} }
 }
