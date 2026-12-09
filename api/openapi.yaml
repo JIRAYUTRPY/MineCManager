@@ -908,6 +908,58 @@ paths:
             schema:
               $ref: '#/components/schemas/KeyCreate'
   /v1/keys/{keyId}:
+    patch:
+      summary: Edit a key's settings in place; its secret never changes
+      operationId: patch__v1_keys_keyId
+      x-required-scope: admin:keys
+      description: |
+        JSON merge of the editable fields (absent = unchanged, null = clear). The caller may only ADD
+        scopes it holds itself (a session's role scopes, or the calling key's scopes); removing is
+        always allowed. A key cannot edit itself; an edit may not leave no active admin:keys key; a
+        revoked key cannot be edited. The diff is audited (intent, fsync) before anything is
+        persisted. Changes apply on the next request (no caching); queued Fleet jobs re-check at
+        dispatch. Create (POST /v1/keys) follows the same no-escalation rule.
+      parameters:
+      - name: If-Match
+        in: header
+        required: true
+        description: The key's version from GET /v1/keys, quoted
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                label: {type: string, maxLength: 64, nullable: true}
+                scopes: {type: array, items: {type: string}}
+                nodes: {type: array, items: {type: string}, nullable: true}
+                rank_groups: {type: array, items: {type: string}, nullable: true}
+                rcon_commands: {type: array, items: {type: string}, nullable: true}
+                allowed_ips: {type: array, items: {type: string}, nullable: true}
+                expires_at: {type: string, format: date-time, nullable: true}
+            example: {"scopes": ["players:read", "inventory:read"], "label": "Website backend"}
+      responses:
+        '200':
+          description: The key after the edit (no secret)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+        '400':
+          description: Invalid or non-editable field, or the result fails validation
+        '403':
+          description: Missing admin:keys, a scope the caller does not hold, or a key editing itself
+        '404':
+          description: No such key
+        '409':
+          description: The key is revoked, or the edit would leave no active key administrator
+        '412':
+          description: The key changed since it was read (stale If-Match)
+        '428':
+          description: If-Match missing
     delete:
       summary: Revoke API key; last active key administrator protected
       operationId: delete__v1_keys_keyId
@@ -2423,6 +2475,9 @@ components:
           items:
             type: string
             pattern: '^[a-z0-9_-]{1,36}$'
+        label:
+          type: string
+          maxLength: 64
       required:
       - id
       - scopes
@@ -2457,6 +2512,12 @@ components:
           nullable: true
           items:
             type: string
+        label:
+          type: string
+          description: Display name (the ID stays the identity)
+        version:
+          type: string
+          description: Changes whenever the key's settings change; send it as If-Match to PATCH
     AuditEvent:
       type: object
       properties:

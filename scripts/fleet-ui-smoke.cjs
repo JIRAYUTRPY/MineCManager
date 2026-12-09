@@ -245,6 +245,21 @@ const { chromium } = require('playwright');
     const elsewhere = await page.request.post(base + '/v1/keys', { data: { id: 'elsewhere', scopes: ['nodes:read'], allowed_ips: ['10.9.9.9'] }, headers: { 'X-MCM-Request': '1' } });
     const far = { Authorization: 'Bearer ' + (await elsewhere.json()).token };
     if ((await page.request.get(base + '/v1/nodes', { headers: far })).status() !== 403) throw Error('IP-bound key accepted from another address');
+    // Edit the bot key in place (same secret): drop whitelist:write and add a label.
+    await page.goto(base + '/admin/keys');
+    await page.waitForFunction(() => document.querySelector('#keyRows')?.textContent.includes('discord-bot'));
+    await page.locator('#keyRows tr', { hasText: 'discord-bot' }).locator('button', { hasText: 'แก้ไข' }).click();
+    await page.waitForFunction(() => document.querySelector('#keyID').value === 'discord-bot' && document.querySelector('#keyID').readOnly);
+    if (!(await page.locator('#keyScopes input[value="whitelist:write"]').isChecked())) throw Error('Edit form not pre-filled');
+    await page.locator('#keyScopes input[value="whitelist:write"]').uncheck();
+    await page.locator('#keyLabel').fill('Discord bot');
+    await page.locator('#createKey').click();
+    await page.waitForFunction(() => document.querySelector('#message')?.textContent.includes('แก้ไข key discord-bot แล้ว'));
+    await page.waitForFunction(() => document.querySelector('#keyRows')?.textContent.includes('discord-bot · Discord bot'));
+    const afterEdit = await page.request.post(base + '/v1/nodes/game-survival/whitelist', { data: { players: ['jeb_'] }, headers: bot });
+    if (afterEdit.status() !== 403) throw Error('Removed scope still works after edit: ' + afterEdit.status());
+    const stillRcon = await page.request.post(base + '/v1/nodes/game-survival/rcon', { data: { command: 'list' }, headers: bot });
+    if (stillRcon.status() !== 200) throw Error('Same secret stopped working after edit: ' + stillRcon.status());
     // Server health: live tiles from the bridge, the VM's metrics and the players with their ping.
     await page.goto(base + '/nodes/health?node=game-survival');
     await page.waitForFunction(() => document.querySelector('#healthTiles')?.textContent.includes('19.5') && document.querySelector('#healthPlayers')?.textContent.includes('Notch'));

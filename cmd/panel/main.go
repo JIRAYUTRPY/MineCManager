@@ -43,6 +43,8 @@ type keyConfig struct {
 	AllowedIPs []string `json:"allowed_ips,omitempty"`
 	// RankGroups limits ranks:write to these LuckPerms groups; empty allows any group.
 	RankGroups []string `json:"rank_groups,omitempty"`
+	// Label is a display name (the ID stays the audit identity and never changes).
+	Label string `json:"label,omitempty"`
 }
 
 // ipAllowed reports whether the request's peer may use the key. On the tunnel listener the peer
@@ -206,6 +208,9 @@ func validate(c config) error {
 			if !rconCommandName.MatchString(c) {
 				return fmt.Errorf("key %s: invalid RCON command %q (one lowercase word, e.g. say)", k.ID, c)
 			}
+		}
+		if len(k.Label) > 64 || strings.ContainsFunc(k.Label, func(r rune) bool { return r < 32 || r == 127 }) {
+			return fmt.Errorf("key %s: label must be one line of at most 64 characters", k.ID)
 		}
 		if len(k.AllowedIPs) > 32 {
 			return fmt.Errorf("key %s: at most 32 allowed IPs", k.ID)
