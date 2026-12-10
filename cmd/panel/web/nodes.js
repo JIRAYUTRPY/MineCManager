@@ -694,6 +694,14 @@ async function loadKeys() {
       if (k.revoked || expired) tr.className = 'muted';
       const rcon = k.scopes.includes('rcon:execute') ? (k.rcon_commands?.length ? k.rcon_commands.join(', ') : 'ทุกคำสั่ง') : '—';
       if (!k.revoked) {
+        const e = document.createElement('button');
+        e.type = 'button';
+        e.className = 'ghost';
+        e.textContent = 'แก้ไข';
+        e.onclick = () => startKeyEdit(k);
+        actions.append(e);
+      }
+      if (!k.revoked) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'ghost danger';
@@ -706,7 +714,7 @@ async function loadKeys() {
         actions.append(b);
       }
       tr.append(
-        cell(k.id + (k.revoked ? ' (ยกเลิกแล้ว)' : expired ? ' (หมดอายุ)' : '')),
+        cell(k.id + (k.label ? ' · ' + k.label : '') + (k.revoked ? ' (ยกเลิกแล้ว)' : expired ? ' (หมดอายุ)' : '')),
         cell(k.scopes.join(', ')),
         cell(k.nodes?.length ? k.nodes.join(', ') : 'ทุก node'),
         cell(rcon),
@@ -765,8 +773,9 @@ $('keyForm')?.addEventListener(
     const words = (id) => val(id).split(/[\s,]+/).filter(Boolean);
     const ranks = scopes.includes('ranks:write') && !$('ranksAll').checked ? words('rankGroups').map((g) => g.toLowerCase()) : [];
     if (scopes.includes('ranks:write') && !$('ranksAll').checked && !ranks.length) throw Error('ใส่กลุ่ม rank ที่อนุญาต หรือติ๊ก "ทุกกลุ่ม"');
-    const body = { id: val('keyID'), scopes, nodes, rcon_commands: rcon, rank_groups: ranks, allowed_ips: words('keyIPs') };
+    const body = { id: val('keyID'), scopes, nodes, rcon_commands: rcon, rank_groups: ranks, allowed_ips: words('keyIPs'), label: val('keyLabel') };
     if (val('expiry')) body.expires_at = new Date(val('expiry')).toISOString();
+    if (editingKey) return saveKeyEdit(body);
     const created = await Panel.api('/v1/keys', 'POST', body);
     $('newKeyID').textContent = created.id;
     $('newKeyToken').textContent = created.token;
@@ -776,6 +785,80 @@ $('keyForm')?.addEventListener(
     await loadKeys();
   })
 );
+// Editing a key: the create form, pre-filled; the secret never changes. Saving shows the diff
+// first and sends PATCH with the key's version (If-Match), so a concurrent edit is refused.
+let editingKey = null;
+function startKeyEdit(k) {
+  editingKey = k;
+  $('keyForm').reset();
+  $('keyID').value = k.id;
+  $('keyID').readOnly = true;
+  $('keyLabel').value = k.label || '';
+  for (const box of $('keyScopes').querySelectorAll('input')) box.checked = k.scopes.includes(box.value);
+  $('keyAllNodes').checked = !k.nodes?.length;
+  for (const box of $('keyNodes').querySelectorAll('input')) box.checked = !!k.nodes?.includes(box.value);
+  $('rconAll').checked = k.scopes.includes('rcon:execute') && !k.rcon_commands?.length;
+  $('rconCommands').value = (k.rcon_commands || []).join(' ');
+  $('ranksAll').checked = k.scopes.includes('ranks:write') && !k.rank_groups?.length;
+  $('rankGroups').value = (k.rank_groups || []).join(' ');
+  $('keyIPs').value = (k.allowed_ips || []).join(', ');
+  const exp = k.expires_at ? new Date(k.expires_at) : null;
+  $('expiry').value = exp ? new Date(exp.getTime() - exp.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+  $('keyFormTitle').textContent = 'แก้ไข API key ' + k.id;
+  $('createKey').textContent = 'บันทึกการแก้ไข';
+  $('cancelKeyEdit').hidden = false;
+  $('newKey').hidden = true;
+  keyFormState();
+  $('keyForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function endKeyEdit() {
+  editingKey = null;
+  $('keyForm').reset();
+  $('keyID').readOnly = false;
+  $('keyFormTitle').textContent = 'สร้าง API key';
+  $('createKey').textContent = 'สร้าง key';
+  $('cancelKeyEdit').hidden = true;
+  keyFormState();
+}
+bind('cancelKeyEdit', endKeyEdit);
+function keyEditDiff(k, b) {
+  const out = [],
+    list = (name, before = [], after = [], empty) => {
+      const add = after.filter((x) => !before.includes(x)).map((x) => '+' + x),
+        del = before.filter((x) => !after.includes(x)).map((x) => '−' + x);
+      if (!add.length && !del.length) return;
+      out.push(empty === undefined ? name + ' ' + [...add, ...del].join(', ') : name + ': ' + (before.length ? before.join(', ') : empty) + ' → ' + (after.length ? after.join(', ') : empty));
+    };
+  list('สิทธิ์', k.scopes, b.scopes);
+  list('node', k.nodes || [], b.nodes, 'ทุก node');
+  list('กลุ่ม rank', k.rank_groups || [], b.rank_groups, 'ทุกกลุ่ม');
+  list('คำสั่ง RCON', k.rcon_commands || [], b.rcon_commands, 'ทุกคำสั่ง');
+  list('IP', k.allowed_ips || [], b.allowed_ips, 'ทุก IP');
+  const exp = (t) => (t ? new Date(t).toLocaleString() : 'ไม่หมดอายุ');
+  if (exp(k.expires_at) !== exp(b.expires_at)) out.push('หมดอายุ: ' + exp(k.expires_at) + ' → ' + exp(b.expires_at));
+  if ((k.label || '') !== b.label) out.push('ชื่อเรียก: “' + (k.label || '') + '” → “' + b.label + '”');
+  return out;
+}
+async function saveKeyEdit(body) {
+  const k = editingKey,
+    diff = keyEditDiff(k, body);
+  if (!diff.length) return Panel.message('ไม่มีอะไรเปลี่ยน');
+  if (!(await Panel.ask('แก้ไข key ' + k.id + ' (secret เดิมยังใช้ได้):\n' + diff.join('\n')))) return;
+  const patch = { label: body.label, scopes: body.scopes, nodes: body.nodes, rcon_commands: body.rcon_commands, rank_groups: body.rank_groups, allowed_ips: body.allowed_ips, expires_at: body.expires_at || null };
+  try {
+    await Panel.api('/v1/keys/' + encodeURIComponent(k.id), 'PATCH', patch, { 'If-Match': '"' + k.version + '"' });
+  } catch (e) {
+    if (e.message.startsWith('412')) {
+      endKeyEdit();
+      await loadKeys();
+      throw Error('มีคนแก้ key นี้ไปแล้ว · โหลดรายการใหม่แล้ว กดแก้ไขอีกครั้ง');
+    }
+    throw e;
+  }
+  endKeyEdit();
+  await loadKeys();
+  Panel.message('แก้ไข key ' + k.id + ' แล้ว · มีผลทันที');
+}
 bind('copyKey', async () => {
   await navigator.clipboard.writeText($('newKeyToken').textContent);
   Panel.message('คัดลอก token แล้ว');

@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +80,7 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/keys" && r.Method == "GET" {
 		out := []map[string]any{}
 		for _, k := range s.cfg.Keys {
-			out = append(out, map[string]any{"id": k.ID, "scopes": k.Scopes, "nodes": k.Nodes, "expires_at": k.ExpiresAt, "revoked": k.Revoked, "rcon_commands": k.RCONCommands, "allowed_ips": k.AllowedIPs, "rank_groups": k.RankGroups})
+			out = append(out, publicKey(k))
 		}
 		writeJSON(w, 200, out)
 		return
@@ -100,9 +102,14 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 			RCON      []string   `json:"rcon_commands"`
 			IPs       []string   `json:"allowed_ips"`
 			Ranks     []string   `json:"rank_groups"`
+			Label     string     `json:"label"`
 		}
 		if decodeJSON(w, r, &input) != nil {
 			http.Error(w, "invalid key request", 400)
+			return
+		}
+		if sc, ok := s.canGrant(r, id, input.Scopes); !ok {
+			http.Error(w, "you cannot grant "+sc+": a key may only get scopes its creator holds", 403)
 			return
 		}
 		if input.Token == "" {
@@ -118,7 +125,7 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h := sha256.Sum256([]byte(input.Token))
-		next.Keys = append(next.Keys, keyConfig{ID: input.ID, SHA256: hex.EncodeToString(h[:]), Scopes: input.Scopes, Nodes: input.Nodes, ExpiresAt: input.ExpiresAt, RCONCommands: input.RCON, AllowedIPs: input.IPs, RankGroups: input.Ranks})
+		next.Keys = append(next.Keys, keyConfig{ID: input.ID, SHA256: hex.EncodeToString(h[:]), Scopes: input.Scopes, Nodes: input.Nodes, ExpiresAt: input.ExpiresAt, RCONCommands: input.RCON, AllowedIPs: input.IPs, RankGroups: input.Ranks, Label: input.Label})
 		result = map[string]string{"id": input.ID, "token": input.Token}
 		status = 201
 	case strings.HasPrefix(r.URL.Path, "/v1/keys/") && r.Method == "DELETE":
@@ -134,20 +141,62 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		admins := 0
-		for _, k := range next.Keys {
-			if !k.Revoked && (k.ExpiresAt == nil || time.Now().Before(*k.ExpiresAt)) {
-				for _, sc := range k.Scopes {
-					if sc == "admin:keys" {
-						admins++
-					}
-				}
-			}
-		}
-		if admins == 0 {
+		if activeKeyAdmins(next) == 0 {
 			http.Error(w, "cannot revoke last active key administrator", 409)
 			return
 		}
+	case strings.HasPrefix(r.URL.Path, "/v1/keys/") && r.Method == "PATCH":
+		keyID := strings.TrimPrefix(r.URL.Path, "/v1/keys/")
+		i := slices.IndexFunc(next.Keys, func(k keyConfig) bool { return k.ID == keyID })
+		switch {
+		case i < 0:
+			http.NotFound(w, r)
+			return
+		case next.Keys[i].Revoked:
+			http.Error(w, "this key is revoked and cannot be edited", 409)
+			return
+		case keyID == id:
+			http.Error(w, "a key cannot edit itself", 403)
+			return
+		case r.Header.Get("If-Match") == "":
+			http.Error(w, "If-Match with the key's version is required", 428)
+			return
+		case r.Header.Get("If-Match") != `"`+keyVersion(next.Keys[i])+`"`:
+			http.Error(w, "the key changed since it was read; read it again", 412)
+			return
+		}
+		before := next.Keys[i]
+		after, err := patchKey(before, w, r)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		added := []string{}
+		for _, sc := range after.Scopes {
+			if !slices.Contains(before.Scopes, sc) {
+				added = append(added, sc)
+			}
+		}
+		if sc, ok := s.canGrant(r, id, added); !ok {
+			http.Error(w, "you cannot grant "+sc+": a key may only get scopes its editor holds", 403)
+			return
+		}
+		next.Keys[i] = after
+		if activeKeyAdmins(next) == 0 {
+			http.Error(w, "this edit would leave no active key administrator", 409)
+			return
+		}
+		if e := validate(next); e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		// The diff is audited (fsync) before anything is persisted; no secrets are in it.
+		ev.Action = "PATCH /v1/keys/" + keyID + " " + keyDiff(before, after)
+		if e := s.record(ev); e != nil {
+			http.Error(w, "audit unavailable; nothing changed", 503)
+			return
+		}
+		result = publicKey(after)
 	case r.URL.Path == "/v1/nodes" && r.Method == "POST":
 		var n nodeConfig
 		if decodeJSON(w, r, &n) != nil {
@@ -249,4 +298,155 @@ func (s *server) auditPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"records": records, "next_offset": offset + len(records)})
+}
+
+// publicKey is a key as the API shows it: never its hash or secret.
+func publicKey(k keyConfig) map[string]any {
+	return map[string]any{"id": k.ID, "label": k.Label, "scopes": k.Scopes, "nodes": k.Nodes, "expires_at": k.ExpiresAt, "revoked": k.Revoked, "rcon_commands": k.RCONCommands, "allowed_ips": k.AllowedIPs, "rank_groups": k.RankGroups, "version": keyVersion(k)}
+}
+
+// keyVersion identifies a key's current settings (If-Match of PATCH); the hash is left out.
+func keyVersion(k keyConfig) string {
+	k.SHA256 = ""
+	b, _ := json.Marshal(k)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func activeKeyAdmins(c config) int {
+	n := 0
+	for _, k := range c.Keys {
+		if !k.Revoked && (k.ExpiresAt == nil || time.Now().Before(*k.ExpiresAt)) && slices.Contains(k.Scopes, "admin:keys") {
+			n++
+		}
+	}
+	return n
+}
+
+// canGrant reports whether the caller holds every scope it wants to give a key (a session's role
+// scopes, or the calling key's scopes); it returns the first scope it lacks.
+func (s *server) canGrant(r *http.Request, caller string, scopes []string) (string, bool) {
+	if u := identity(r); u != nil {
+		for _, sc := range scopes {
+			if !u.Has(sc) {
+				return sc, false
+			}
+		}
+		return "", true
+	}
+	i := slices.IndexFunc(s.cfg.Keys, func(k keyConfig) bool { return k.ID == caller })
+	for _, sc := range scopes {
+		if i < 0 || !slices.Contains(s.cfg.Keys[i].Scopes, sc) {
+			return sc, false
+		}
+	}
+	return "", true
+}
+
+// patchKey applies a JSON merge of the editable fields; absent fields stay, null clears.
+func patchKey(k keyConfig, w http.ResponseWriter, r *http.Request) (keyConfig, error) {
+	var in map[string]json.RawMessage
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if d.Decode(&in) != nil || len(in) == 0 {
+		return k, errors.New("a JSON object with the fields to change is required")
+	}
+	list := func(raw json.RawMessage) ([]string, error) {
+		var v []string
+		if string(raw) == "null" {
+			return nil, nil
+		}
+		err := json.Unmarshal(raw, &v)
+		if len(v) == 0 {
+			v = nil
+		}
+		return v, err
+	}
+	for field, raw := range in {
+		var err error
+		switch field {
+		case "label":
+			k.Label = ""
+			if string(raw) != "null" {
+				err = json.Unmarshal(raw, &k.Label)
+			}
+		case "scopes":
+			k.Scopes, err = list(raw)
+		case "nodes":
+			k.Nodes, err = list(raw)
+		case "rank_groups":
+			k.RankGroups, err = list(raw)
+		case "rcon_commands":
+			k.RCONCommands, err = list(raw)
+		case "allowed_ips":
+			k.AllowedIPs, err = list(raw)
+		case "expires_at":
+			k.ExpiresAt = nil
+			if string(raw) != "null" {
+				var t time.Time
+				if err = json.Unmarshal(raw, &t); err == nil && !time.Now().Before(t) {
+					err = errors.New("expires_at is in the past")
+				}
+				k.ExpiresAt = &t
+			}
+		default:
+			return k, errors.New(field + " cannot be edited (editable: label, scopes, nodes, rank_groups, rcon_commands, allowed_ips, expires_at)")
+		}
+		if err != nil {
+			return k, fmt.Errorf("%s: %v", field, err)
+		}
+	}
+	return k, nil
+}
+
+// keyDiff summarises an edit for the audit, e.g. "scopes +inventory:write -ranks:write nodes all→game-survival".
+func keyDiff(a, b keyConfig) string {
+	parts := []string{}
+	list := func(name string, x, y []string, empty string) {
+		if slices.Equal(x, y) {
+			return
+		}
+		if name == "scopes" || name == "rank_groups" || name == "rcon_commands" {
+			d := []string{}
+			for _, v := range y {
+				if !slices.Contains(x, v) {
+					d = append(d, "+"+v)
+				}
+			}
+			for _, v := range x {
+				if !slices.Contains(y, v) {
+					d = append(d, "-"+v)
+				}
+			}
+			parts = append(parts, name+" "+strings.Join(d, " "))
+			return
+		}
+		show := func(v []string) string {
+			if len(v) == 0 {
+				return empty
+			}
+			return strings.Join(v, ",")
+		}
+		parts = append(parts, name+" "+show(x)+"→"+show(y))
+	}
+	list("scopes", a.Scopes, b.Scopes, "")
+	list("nodes", a.Nodes, b.Nodes, "all")
+	list("rank_groups", a.RankGroups, b.RankGroups, "")
+	list("rcon_commands", a.RCONCommands, b.RCONCommands, "")
+	list("allowed_ips", a.AllowedIPs, b.AllowedIPs, "any")
+	exp := func(t *time.Time) string {
+		if t == nil {
+			return "never"
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	if exp(a.ExpiresAt) != exp(b.ExpiresAt) {
+		parts = append(parts, "expires "+exp(a.ExpiresAt)+"→"+exp(b.ExpiresAt))
+	}
+	if a.Label != b.Label {
+		parts = append(parts, "label changed")
+	}
+	if len(parts) == 0 {
+		return "no change"
+	}
+	return strings.Join(parts, "; ")
 }

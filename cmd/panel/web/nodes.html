@@ -114,10 +114,11 @@
 <div class="scroll"><table><thead><tr><th>ID</th><th>Scopes</th><th>Node</th><th>คำสั่ง RCON</th><th>กลุ่ม rank</th><th>IP</th><th>หมดอายุ</th><th></th></tr></thead><tbody id="keyRows"></tbody></table></div>
 </section>
 <section>
-<div class="card-head"><h2>สร้าง API key</h2><p class="hint">เลือกเฉพาะสิทธิ์ที่ต้องใช้ · จำกัด node ได้ (ยกเว้น scope ผู้ดูแล)</p></div>
+<div class="card-head"><h2 id="keyFormTitle">สร้าง API key</h2><p class="hint">เลือกเฉพาะสิทธิ์ที่ต้องใช้ · จำกัด node ได้ (ยกเว้น scope ผู้ดูแล)</p></div>
 <form id="keyForm">
 <div class="grid">
 <label>ID <input id="keyID" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="เช่น discord-bot" autocomplete="off"></label>
+<label>ชื่อเรียก (ไม่บังคับ) <input id="keyLabel" maxlength="64" placeholder="เช่น Website backend" autocomplete="off"></label>
 <label>หมดอายุ (ไม่บังคับ) <input id="expiry" type="datetime-local"></label>
 </div>
 <fieldset class="scope-picker" id="keyScopes"><legend>สิทธิ์ (scope)</legend>
@@ -140,7 +141,7 @@
 <label>IP หรือ CIDR ของ backend (คั่นด้วย , หรือเว้นวรรค · ว่าง = ทุก IP) <input id="keyIPs" placeholder="เช่น 10.0.0.5, 10.0.1.0/24" autocomplete="off"></label>
 <p class="hint">แนะนำสำหรับ key ของ website backend: token ที่รั่วจะใช้จากที่อื่นไม่ได้ · ถ้าเรียกผ่าน Cloudflare Tunnel ระบบเทียบกับ IP จริงของผู้เรียก</p>
 </fieldset>
-<div class="toolbar"><button id="createKey" class="primary">สร้าง key</button></div>
+<div class="toolbar"><button id="createKey" class="primary">สร้าง key</button><button id="cancelKeyEdit" type="button" hidden>ยกเลิกการแก้ไข</button></div>
 </form>
 <div id="newKey" class="callout" hidden><p><strong>Token ของ <span id="newKeyID"></span></strong> (แสดงครั้งเดียว เก็บไว้ทันที)</p><pre class="code" id="newKeyToken"></pre><div class="toolbar"><button id="copyKey" type="button">คัดลอก</button></div></div>
 </section>
