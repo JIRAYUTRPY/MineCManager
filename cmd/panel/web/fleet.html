@@ -242,7 +242,7 @@
 {{define "jobs"}}
 <section id="jobs">
 <div class="card-head"><h2>งานของ Fleet</h2><p class="hint">ออกจากหน้าเว็บได้ งานยังทำต่อที่ Panel หาก Panel restart งานที่ค้างจะเป็น interrupted และไม่รันซ้ำอัตโนมัติ</p></div>
-<div class="toolbar"><label>สถานะงาน<select id="jobStatus"><option value="">ทั้งหมด</option><option>queued</option><option>running</option><option>succeeded</option><option>failed</option><option>interrupted</option></select></label><button id="refreshJobs">โหลดสถานะงาน</button></div>
+<div class="toolbar"><label>สถานะงาน<select id="jobStatus"><option value="">ทั้งหมด</option><option>queued</option><option>running</option><option>succeeded</option><option>failed</option><option>interrupted</option></select></label><label>งาน<select id="jobAction"><option value="">ทั้งหมด</option></select></label><label>VM<select id="jobHost"><option value="">ทั้งหมด</option><option value="panel">Panel</option></select></label><button id="refreshJobs">โหลดสถานะงาน</button><button id="jobsNew" type="button" class="primary" hidden></button></div>
 <div class="scroll"><table><thead><tr><th>VM / งาน</th><th>สถานะ</th><th>เวลา</th><th>ผลลัพธ์</th></tr></thead><tbody id="jobRows"></tbody></table>
 </div>
 </section>

@@ -11,11 +11,13 @@
     if (first) list.unshift(new Option(first, ''));
     el.replaceChildren(...list);
   }
-  function renderUsers() {
+  // Users: 50 per page from the Panel, filtered by role there; page and role live in the URL.
+  async function renderUsers(page) {
     const filter = value('roleFilter');
+    const data = await Panel.api(base + 'users?page=' + page + (filter ? '&role=' + encodeURIComponent(filter) : ''));
+    rows = data.items;
     $('userList').replaceChildren(
       ...rows
-        .filter((u) => !filter || u.role === filter)
         .map((u) => {
           const tr = document.createElement('tr');
           for (const text of [u.username, u.role, u.enabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน']) {
@@ -42,9 +44,11 @@
           return tr;
         })
     );
+    return data;
   }
+  const userPages = $('userList') && Panel.pager($('userList').closest('.scroll'), renderUsers);
   async function users() {
-    [rows, { roles }] = await Promise.all([api(base + 'users'), api(base + 'roles')]);
+    ({ roles } = await api(base + 'roles'));
     const assignable = roles.map((r) => r.name).filter((n) => n !== 'admin');
     options($('newRole'), assignable);
     $('newRole').value = 'viewer';
@@ -55,7 +59,9 @@
       'ทั้งหมด'
     );
     restore('roleFilter');
-    renderUsers();
+    const wanted = Panel.query.get('role');
+    if (wanted && roles.some((r) => r.name === wanted)) $('roleFilter').value = wanted;
+    await userPages.go(userPages.page, true);
   }
   function showRole() {
     const r = roles.find((item) => item.name === value('selectedRole'));
@@ -94,7 +100,13 @@
     );
     showRole();
   }
-  $('roleFilter')?.addEventListener('change', renderUsers);
+  $('roleFilter')?.addEventListener(
+    'change',
+    run(() => {
+      Panel.query.set({ role: value('roleFilter') });
+      return userPages.go(1);
+    })
+  );
   $('createUser')?.addEventListener(
     'submit',
     run(async () => {

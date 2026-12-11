@@ -8,6 +8,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -315,6 +317,15 @@ func (s *server) nodeHealth(w http.ResponseWriter, r *http.Request, n nodeConfig
 		if err != nil {
 			http.Error(w, "health history unavailable", 503)
 			return
+		}
+		// ?since=<unix> answers only newer points, so a polling chart fetches a delta.
+		if v := r.URL.Query().Get("since"); v != "" {
+			since, e := strconv.ParseInt(v, 10, 64)
+			if e != nil {
+				http.Error(w, "invalid since", 400)
+				return
+			}
+			points = slices.DeleteFunc(points, func(p healthSample) bool { return p.At <= since })
 		}
 		step := 60
 		if span == "7d" {

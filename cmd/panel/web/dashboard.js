@@ -2,8 +2,7 @@
 // Newest health sample per node (GET /v1/health/latest), refreshed every minute; {} without metrics:read.
 let healthLatest = {};
 const refreshHealth = () => Panel.api('/v1/health/latest').then((h) => (healthLatest = h)).catch(() => {});
-refreshHealth();
-setInterval(refreshHealth, 60000);
+Panel.every(refreshHealth, 60000); // paused while the tab is hidden
 // Dashboard: VM status cards from GET /v1/fleet/status; checks queue ordinary "metrics" jobs.
 const { $, bind, run } = Panel;
 const fleet = (path, method, body) => Panel.api('/v1/fleet/' + path, method, body);

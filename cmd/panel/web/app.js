@@ -227,16 +227,25 @@ window.Panel = (() => {
   // "status" lists every VM (agent, live metrics, servers); "jobs" the recent jobs.
   const liveLast = {},
     liveSubs = { status: new Set(), jobs: new Set() };
-  let liveSource;
+  let liveSource, liveWanted = false;
+  // The stream closes while the tab is hidden; on return the Panel resends the current state.
+  function liveOpen() {
+    if (liveSource || !liveWanted || document.hidden) return;
+    liveSource = new EventSource('/v1/fleet/events');
+    for (const name of Object.keys(liveSubs))
+      liveSource.addEventListener(name, (e) => {
+        liveLast[name] = JSON.parse(e.data);
+        for (const f of liveSubs[name]) f(liveLast[name]);
+      });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return liveOpen();
+    liveSource?.close();
+    liveSource = undefined;
+  });
   function live(event, fn) {
-    if (!liveSource) {
-      liveSource = new EventSource('/v1/fleet/events');
-      for (const name of Object.keys(liveSubs))
-        liveSource.addEventListener(name, (e) => {
-          liveLast[name] = JSON.parse(e.data);
-          for (const f of liveSubs[name]) f(liveLast[name]);
-        });
-    }
+    liveWanted = true;
+    liveOpen();
     liveSubs[event].add(fn);
     if (liveLast[event]) fn(liveLast[event]);
     return () => liveSubs[event].delete(fn);
@@ -476,5 +485,90 @@ window.Panel = (() => {
     const panel = document.body.dataset.version || '';
     return /^\d/.test(panel) && agentVersion && agentVersion !== panel ? ' · ⚠ ไม่ตรงกับ Panel v' + panel + ': กด "ติดตั้ง Agent ใหม่ / อัปเดต"' : '';
   };
-  return { agentBehind, $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
+  // every runs fn now and then every ms while the tab is visible; a hidden tab skips the timer and
+  // runs fn once on return. Failures back off (double, up to 8x). Returns a stop function.
+  function every(fn, ms) {
+    let timer,
+      delay = ms,
+      stopped = false;
+    const tick = async () => {
+      clearTimeout(timer);
+      if (stopped || document.hidden) return;
+      try {
+        await fn();
+        delay = ms;
+      } catch {
+        delay = Math.min(delay * 2, ms * 8);
+      }
+      if (!stopped) timer = setTimeout(tick, delay);
+    };
+    const wake = () => !document.hidden && tick();
+    document.addEventListener('visibilitychange', wake);
+    tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }
+  // Query-string state (page, filters), so a reload or a shared link shows the same view.
+  const query = {
+    get: (k) => new URLSearchParams(location.search).get(k) || '',
+    set(values) {
+      const q = new URLSearchParams(location.search);
+      for (const [k, v] of Object.entries(values)) v === '' || v == null || (k.endsWith('page') && +v === 1) ? q.delete(k) : q.set(k, v);
+      const s = q.toString();
+      history.replaceState(null, '', location.pathname + (s ? '?' + s : '') + location.hash);
+    }
+  };
+  // pager adds numbered pages under a list. load(page, upto) fetches one page ({total, page,
+  // pages, upto?}) and renders it; upto, the snapshot answered with page 1, keeps later pages
+  // stable while new rows arrive. go(1) without keep takes a fresh snapshot.
+  function pager(after, load, param = 'page') {
+    const nav = document.createElement('nav');
+    nav.className = 'pager';
+    nav.setAttribute('aria-label', 'เลือกหน้า');
+    after.after(nav);
+    let upto, current = Math.max(1, +query.get(param) || 1);
+    const button = (label, target, attrs = {}) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ghost';
+      b.textContent = label;
+      Object.assign(b, attrs);
+      b.onclick = run(() => go(target, true));
+      return b;
+    };
+    async function go(page = current, keep = false) {
+      if (!keep || page === 1) upto = undefined;
+      const data = await load(page, upto);
+      if (page === 1 || upto === undefined) upto = data.upto;
+      current = data.page;
+      if (current > data.pages && data.total) return go(data.pages, true);
+      query.set({ [param]: current });
+      const parts = [];
+      if (data.pages > 1) {
+        parts.push(button('‹ ก่อนหน้า', current - 1, { disabled: current <= 1 }));
+        const shown = [...new Set([1, current - 2, current - 1, current, current + 1, current + 2, data.pages])].filter((n) => n >= 1 && n <= data.pages).sort((a, b) => a - b);
+        shown.forEach((n, i) => {
+          if (i && n - shown[i - 1] > 1) parts.push(Object.assign(document.createElement('span'), { textContent: '…' }));
+          const b = button(String(n), n);
+          if (n === current) b.setAttribute('aria-current', 'page');
+          parts.push(b);
+        });
+        parts.push(button('ถัดไป ›', current + 1, { disabled: current >= data.pages }));
+      }
+      parts.push(Object.assign(document.createElement('small'), { textContent: 'ทั้งหมด ' + data.total.toLocaleString() + ' รายการ' }));
+      nav.replaceChildren(...parts);
+      return data;
+    }
+    return { go, get page() { return current; } };
+  }
+  // pageOf pages an array already in the browser (lists bounded by the VM, e.g. plugins).
+  function pageOf(all, page, limit = 50) {
+    const pages = Math.max(1, Math.ceil(all.length / limit)),
+      p = Math.min(Math.max(1, page), pages);
+    return { items: all.slice((p - 1) * limit, p * limit), total: all.length, page: p, pages };
+  }
+  return { every, query, pager, pageOf, agentBehind, $, value, api, bind, run, show, message, ask, askText, restore, remember, live, follow, tail, menu, waitJob, statusText, bridgeFits, panelJobs };
 })();

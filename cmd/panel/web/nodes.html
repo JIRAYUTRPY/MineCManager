@@ -208,6 +208,7 @@
 {{define "audit"}}
 <section>
 <div class="card-head"><h2>บันทึก Audit</h2><p class="hint">ทุกคำสั่งที่เปลี่ยนสถานะถูกบันทึกก่อนและหลังทำงาน</p></div>
-<div class="toolbar"><button id="audit">โหลดบันทึกล่าสุด</button></div>
+<div class="toolbar"><button id="auditRefresh" type="button">โหลดบันทึกล่าสุด</button></div>
+<div class="scroll"><table><thead><tr><th>เวลา</th><th>ผู้ทำ</th><th>Node</th><th>การกระทำ</th><th>ผล</th></tr></thead><tbody id="auditRows"></tbody></table></div>
 </section>
 {{end}}

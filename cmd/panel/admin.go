@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/JIRAYUTRPY/MineCManager/internal/paging"
 )
 
 func persist(path string, c config) error {
@@ -82,7 +86,13 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 		for _, k := range s.cfg.Keys {
 			out = append(out, publicKey(k))
 		}
-		writeJSON(w, 200, out)
+		if p, paged, e := paging.Parse(r); e != nil {
+			http.Error(w, e.Error(), 400)
+		} else if paged {
+			writeJSON(w, 200, paging.Slice(p, out, nil))
+		} else {
+			writeJSON(w, 200, out)
+		}
 		return
 	}
 	// Deep copy prevents failed writes from mutating live authorization state.
@@ -249,6 +259,13 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, result)
 }
 func (s *server) auditPage(w http.ResponseWriter, r *http.Request) {
+	if p, paged, err := paging.Parse(r); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	} else if paged {
+		s.auditNewest(w, r, p)
+		return
+	}
 	offset, e := strconv.Atoi(r.URL.Query().Get("offset"))
 	if r.URL.Query().Get("offset") == "" {
 		offset = 0
@@ -298,6 +315,71 @@ func (s *server) auditPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"records": records, "next_offset": offset + len(records)})
+}
+
+// auditNewest pages the audit log newest first. upto (the record count when page 1 loaded)
+// pins the pages so records appended meanwhile never shift them; the scan runs outside the lock
+// over the bytes already written, since records are appended whole under s.mu.
+func (s *server) auditNewest(w http.ResponseWriter, r *http.Request, p paging.Req) {
+	s.mu.Lock()
+	var size int64 = -1
+	if s.audit != nil {
+		if st, e := s.audit.Stat(); e == nil {
+			size = st.Size()
+		}
+	}
+	name := ""
+	if s.audit != nil {
+		name = s.audit.Name()
+	}
+	s.mu.Unlock()
+	f, e := os.Open(name)
+	if size < 0 || e != nil {
+		http.Error(w, "audit unavailable", 503)
+		return
+	}
+	defer f.Close()
+	// Count first (cheap), then collect only the wanted lines in a second pass.
+	total, buf, sec := 0, make([]byte, 64<<10), io.NewSectionReader(f, 0, size)
+	for {
+		n, e := sec.Read(buf)
+		total += bytes.Count(buf[:n], []byte{'\n'})
+		if e == io.EOF {
+			break
+		} else if e != nil {
+			http.Error(w, "audit read failed", 500)
+			return
+		}
+	}
+	upto := total
+	if v := r.URL.Query().Get("upto"); v != "" {
+		if n, e := strconv.Atoi(v); e != nil || n < 0 {
+			http.Error(w, "invalid upto", 400)
+			return
+		} else if n < total {
+			upto = n
+		}
+	}
+	lo, hi := p.Bounds(upto) // positions counted from the newest record
+	first, last := upto-hi, upto-lo
+	records := make([]json.RawMessage, hi-lo)
+	scan := bufio.NewScanner(io.NewSectionReader(f, 0, size))
+	scan.Buffer(make([]byte, 4096), 1<<20)
+	for line := 0; line < last && scan.Scan(); line++ {
+		if line >= first {
+			b := append([]byte(nil), scan.Bytes()...)
+			if !json.Valid(b) {
+				http.Error(w, "audit contains incomplete record", 500)
+				return
+			}
+			records[last-1-line] = b
+		}
+	}
+	if scan.Err() != nil {
+		http.Error(w, "audit read failed", 500)
+		return
+	}
+	writeJSON(w, 200, p.Body(records, upto, map[string]any{"upto": upto, "newest": total}))
 }
 
 // publicKey is a key as the API shows it: never its hash or secret.
