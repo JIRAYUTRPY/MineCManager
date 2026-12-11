@@ -11,10 +11,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JIRAYUTRPY/MineCManager/internal/paging"
 )
 
 // Guard is called again at job dispatch, so revoked credentials cannot run queued jobs.
@@ -197,7 +201,14 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		for _, h := range s.Store.data.Hosts {
 			out = append(out, publicHost(h))
 		}
+		slices.SortFunc(out, func(a, b Host) int { return strings.Compare(a.ID, b.ID) })
 		result = out
+		if p, paged, e := paging.Parse(r); e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		} else if paged {
+			result = paging.Slice(p, out, nil)
+		}
 	case path == "status" && r.Method == "GET":
 		result = s.statuses()
 	case strings.HasPrefix(path, "hosts/") && r.Method == "DELETE":
@@ -217,6 +228,13 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, actor string) {
 		}
 		result = map[string]bool{"removed": true}
 		mutate = true
+	case path == "jobs" && r.Method == "GET" && r.URL.Query().Get("page") != "":
+		p, _, e := paging.Parse(r)
+		if e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		}
+		result = s.jobPage(r.URL.Query(), p)
 	case path == "jobs" && r.Method == "GET":
 		out := []Job{}
 		start := len(s.Store.data.Jobs) - 100
@@ -554,3 +572,36 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 func stringField(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+
+// jobPage lists jobs newest first, filtered by ?action= ?status= ?host= (host "panel" = Panel
+// jobs). ?upto=<job id> (the newest job when page 1 loaded) pins the pages while new jobs arrive.
+// Holds s.Store.mu.
+func (s *Service) jobPage(q url.Values, p paging.Req) map[string]any {
+	jobs := s.Store.data.Jobs
+	end := len(jobs)
+	if upto := q.Get("upto"); upto != "" {
+		if i := slices.IndexFunc(jobs, func(j Job) bool { return j.ID == upto }); i >= 0 {
+			end = i + 1
+		}
+	}
+	host := q.Get("host")
+	match := []Job{}
+	for i := end - 1; i >= 0; i-- {
+		j := jobs[i]
+		if (q.Get("action") == "" || j.Action == q.Get("action")) && (q.Get("status") == "" || j.Status == q.Get("status")) && (host == "" || j.Host == host || host == "panel" && j.Host == "") {
+			match = append(match, publicJob(j))
+		}
+	}
+	newest := ""
+	if end > 0 {
+		newest = jobs[end-1].ID
+	}
+	actions := []string{}
+	for _, j := range jobs {
+		if !slices.Contains(actions, j.Action) {
+			actions = append(actions, j.Action)
+		}
+	}
+	slices.Sort(actions)
+	return paging.Slice(p, match, map[string]any{"upto": newest, "actions": actions})
+}

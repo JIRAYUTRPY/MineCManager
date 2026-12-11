@@ -235,3 +235,59 @@ func TestSchedulesRespectQueueCapacity(t *testing.T) {
 		t.Fatalf("jobs=%d calls=%d", len(s.Store.data.Jobs), r.calls)
 	}
 }
+
+// Paged jobs: newest first, filtered, and pinned by upto while new jobs arrive.
+func TestJobPagesFilterAndPin(t *testing.T) {
+	s, _ := fixture(t)
+	addHost(t, s)
+	for i := 0; i < 7; i++ {
+		action := []string{"metrics", "servers"}[i%2]
+		s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: "j" + string(rune('a'+i)), Host: "game", Action: action, Status: "succeeded", Input: map[string]any{"secret": "x"}})
+	}
+	s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: "panel1", Action: "dns", Status: "failed"})
+	var p struct {
+		Items       []Job
+		Total, Page int
+		Upto        string
+		Actions     []string
+	}
+	get := func(q string) {
+		w := call(s, "GET", "jobs?"+q, "")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &p) != nil {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	get("page=1&limit=3")
+	if p.Total != 8 || p.Items[0].ID != "panel1" || p.Items[1].ID != "jg" || p.Upto != "panel1" || len(p.Actions) != 3 || p.Items[1].Input != nil {
+		t.Fatalf("%+v", p)
+	}
+	s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: "late", Host: "game", Action: "metrics", Status: "queued"})
+	get("page=2&limit=3&upto=panel1")
+	if p.Total != 8 || p.Items[0].ID != "je" {
+		t.Fatalf("page 2 shifted: %+v", p.Items[0])
+	}
+	get("page=1&action=metrics&host=game&status=succeeded")
+	if p.Total != 4 || p.Items[0].ID != "jg" {
+		t.Fatalf("%+v", p)
+	}
+	get("page=1&host=panel")
+	if p.Total != 1 || p.Items[0].ID != "panel1" {
+		t.Fatalf("%+v", p)
+	}
+	if w := call(s, "GET", "jobs", ""); !strings.HasPrefix(w.Body.String(), "[") {
+		t.Fatal("old shape changed")
+	}
+}
+
+// The live jobs summary: newest 50 plus older pending jobs, without input, result or log.
+func TestLiveJobsSummary(t *testing.T) {
+	s, _ := fixture(t)
+	s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: "old", Status: "queued"})
+	for i := 0; i < 60; i++ {
+		s.Store.data.Jobs = append(s.Store.data.Jobs, Job{ID: "x", Status: "succeeded", Result: json.RawMessage(`{"big":1}`), Log: []LogLine{{}}, Error: strings.Repeat("e", 300)})
+	}
+	got := s.recentJobs()
+	if len(got) != 51 || got[50].ID != "old" || got[0].Result != nil || got[0].Log != nil || len([]rune(got[0].Error)) != 201 {
+		t.Fatalf("%d %+v", len(got), got[50])
+	}
+}

@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/JIRAYUTRPY/MineCManager/internal/accounts"
@@ -15,7 +20,73 @@ import (
 
 //go:embed web/*.html web/*.js web/*.css
 var webFiles embed.FS
-var pagesHTML = template.Must(template.ParseFS(webFiles, "web/*.html"))
+var pagesHTML = template.Must(template.New("").Funcs(template.FuncMap{"asset": assetURL}).ParseFS(webFiles, "web/*.html"))
+
+// webAsset is an embedded script or stylesheet, hashed and pre-compressed once at start.
+type webAsset struct {
+	raw, gz          []byte
+	kind, etag, hash string
+}
+
+var webAssets = func() map[string]webAsset {
+	out := map[string]webAsset{}
+	for _, name := range []string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js", "dashboard.js", "servers.js", "hosting.js"} {
+		raw, err := webFiles.ReadFile("web/" + name)
+		if err != nil {
+			panic(err)
+		}
+		sum := sha256.Sum256(raw)
+		var gz bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&gz, gzip.BestCompression)
+		zw.Write(raw)
+		zw.Close()
+		kind := "text/javascript"
+		if strings.HasSuffix(name, ".css") {
+			kind = "text/css"
+		}
+		h := hex.EncodeToString(sum[:6])
+		out[name] = webAsset{raw, gz.Bytes(), kind, `"` + h + `"`, h}
+	}
+	return out
+}()
+
+// assetURL is an asset's fingerprinted URL: the ?v= hash changes with the content, so browsers
+// may keep it for a year.
+func assetURL(name string) string { return "/assets/" + name + "?v=" + webAssets[name].hash }
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if name, q, _ := strings.Cut(strings.TrimSpace(part), ";"); strings.TrimSpace(name) == "gzip" && strings.ReplaceAll(q, " ", "") != "q=0" {
+			return true
+		}
+	}
+	return false
+}
+
+// serveAsset answers with ETag/304, a year of caching for the current fingerprint (revalidate
+// otherwise) and gzip when the browser accepts it.
+func serveAsset(w http.ResponseWriter, r *http.Request, a webAsset) {
+	h := w.Header()
+	h.Set("Content-Type", a.kind+"; charset=utf-8")
+	h.Set("ETag", a.etag)
+	h.Set("Vary", "Accept-Encoding")
+	if r.URL.Query().Get("v") == a.hash {
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		h.Set("Cache-Control", "no-cache")
+	}
+	if inm := r.Header.Get("If-None-Match"); inm != "" && (inm == a.etag || strings.Contains(inm, a.etag)) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	body := a.raw
+	if acceptsGzip(r) {
+		h.Set("Content-Encoding", "gzip")
+		body = a.gz
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.Write(body)
+}
 
 type panelPage struct{ ID, Path, Title, Group, Scopes, Fields string }
 
@@ -169,21 +240,13 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	path := r.URL.Path
 	if name, ok := strings.CutPrefix(path, "/assets/"); ok {
-		if strings.Contains(name, "/") || !slices.Contains([]string{"panel.css", "app.js", "nodes.js", "fleet.js", "manage.js", "dashboard.js", "servers.js", "hosting.js"}, name) {
+		a, found := webAssets[name]
+		if !found {
 			http.NotFound(w, r)
 			return
 		}
-		b, e := webFiles.ReadFile("web/" + name)
-		if e != nil {
-			http.NotFound(w, r)
-			return
-		}
-		kind := "text/javascript"
-		if strings.HasSuffix(name, ".css") {
-			kind = "text/css"
-		}
-		w.Header().Set("Content-Type", kind+"; charset=utf-8")
-		w.Write(b)
+		w.Header().Del("Cache-Control")
+		serveAsset(w, r, a)
 		return
 	}
 	if path == "/fleet/cloud" { // renamed page
@@ -268,7 +331,15 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Body = template.HTML(body.String()) // Rendered and escaped by html/template.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err = pagesHTML.ExecuteTemplate(w, "layout", view); err != nil {
+	var out io.Writer = w
+	if acceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		zw := gzip.NewWriter(w)
+		defer zw.Close()
+		out = zw
+	}
+	if err = pagesHTML.ExecuteTemplate(out, "layout", view); err != nil {
 		return
 	}
 }

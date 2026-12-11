@@ -48,11 +48,19 @@ func (e *sse) comment() error {
 }
 
 // recentJobs is the job list the UI shows, newest first, without results (fetched per job).
+// recentJobs is the live "jobs" summary: the newest 50 plus any still queued or running, with
+// no input, result or log, and the error cut short (the full job is GET /v1/fleet/jobs/<id>).
 func (s *Service) recentJobs() []Job {
 	out := []Job{}
-	for i := len(s.Store.data.Jobs) - 1; i >= 0 && len(out) < 100; i-- {
-		j := publicJob(s.Store.data.Jobs[i])
-		j.Result = nil
+	for i := len(s.Store.data.Jobs) - 1; i >= 0; i-- {
+		j := s.Store.data.Jobs[i]
+		if len(out) >= 50 && j.Status != "queued" && j.Status != "running" {
+			continue
+		}
+		j.Input, j.Result, j.Log = nil, nil, nil
+		if r := []rune(j.Error); len(r) > 200 {
+			j.Error = string(r[:200]) + "…"
+		}
 		out = append(out, j)
 	}
 	return out

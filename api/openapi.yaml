@@ -836,8 +836,12 @@ paths:
   /v1/keys:
     get:
       summary: List key metadata without secret hashes
+      description: With ?page= the Page envelope of Key.
       operationId: get__v1_keys
       x-required-scope: admin:keys
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Limit'
       responses:
         '200':
           description: Success
@@ -994,7 +998,8 @@ paths:
         schema: *id001
   /v1/audit:
     get:
-      summary: Read local audit records using line offsets
+      summary: Read local audit records using line offsets, or newest first with ?page=
+      description: 'Without page: oldest first from offset (old behavior). With page: newest first, the Page envelope of AuditEvent plus upto (record count when page 1 loaded; pass it back to pin later pages) and newest (records now).'
       operationId: get__v1_audit
       x-required-scope: audit:read
       responses:
@@ -1039,10 +1044,16 @@ paths:
           minimum: 0
       - name: limit
         in: query
+        description: Without page 1..1000 (default 100); with page 1..200 (default 50).
         schema:
           type: integer
           minimum: 1
           maximum: 1000
+      - $ref: '#/components/parameters/Page'
+      - name: upto
+        in: query
+        description: With page, the upto answered with page 1.
+        schema: {type: integer, minimum: 0}
   /v1/nodes/{nodeId}/paper/players:
     get:
       summary: List online Paper player UUIDs and names
@@ -1195,6 +1206,7 @@ paths:
       parameters:
       - {name: nodeId, in: path, required: true, schema: {type: string}}
       - {name: range, in: query, schema: {type: string, enum: [24h, 7d]}}
+      - {name: since, in: query, description: 'Only points with at > since (unix seconds), for polling a delta. Refetch the last point (since = its at - 1): a 7d bucket fills over 5 minutes.', schema: {type: integer}}
       responses:
         '200':
           description: Points, oldest first
@@ -1230,7 +1242,10 @@ paths:
       summary: Search Modrinth for plugins (or Fabric mods) that fit the node
       operationId: get__v1_nodes_nodeId_catalog
       x-required-scope: plugins:read
+      description: 'Without page: the top 60 hits as {target, items}. With page: the Page envelope (total = Modrinth total_hits) plus target.'
       parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Limit'
       - name: q
         in: query
         schema: {type: string}
@@ -1945,6 +1960,11 @@ paths:
   /v1/manage/users:
     get:
       summary: List panel users
+      description: With ?page= the Page envelope; ?role= then filters by role.
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Limit'
+      - {name: role, in: query, description: With page only, schema: {type: string}}
       tags:
       - Panel accounts
       security:
@@ -2041,6 +2061,10 @@ paths:
   /v1/manage/roles:
     get:
       summary: List roles and scopes assignable to custom roles
+      description: With ?page= the Page envelope of roles plus assignable.
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Limit'
       tags:
       - Panel accounts
       security:
@@ -2153,7 +2177,16 @@ components:
       name: X-MCM-Request
       required: true
       schema: {type: string, enum: ["1"]}
-  parameters:
+    Page:
+      name: page
+      in: query
+      description: Numbered pages (from 1). Without it the list answers its old, unpaged shape; with it the Page envelope.
+      schema: {type: integer, minimum: 1}
+    Limit:
+      name: limit
+      in: query
+      description: Items per page with ?page= (default 50, max 200).
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
     OnBehalfOf:
       name: X-MCM-On-Behalf-Of
       in: header
@@ -2163,6 +2196,15 @@ components:
         type: string
         pattern: '^[A-Za-z0-9_.:@/-]{1,128}$'
   schemas:
+    Page:
+      type: object
+      description: A numbered page (answered when ?page= is given). Lists with a snapshot also answer upto; pass it back on later pages so rows added meanwhile do not shift them.
+      properties:
+        items: {type: array, items: {}}
+        total: {type: integer}
+        page: {type: integer}
+        limit: {type: integer}
+        pages: {type: integer}
     InventoryItem:
       type: object
       properties:

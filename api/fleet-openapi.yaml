@@ -69,9 +69,12 @@ paths:
         '502': {description: SSH discovery failed on every IP}
   /hosts:
     get:
-      summary: List hosts without password/private key
+      summary: List hosts without password/private key, sorted by id
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
       responses:
-        '200': {description: Host array; secret properties omitted}
+        '200': {description: 'Host array; secret properties omitted. With ?page=: {items, total, page, limit, pages}'}
     post:
       summary: Verify pinned SSH access and host metrics, then enroll a new host
       parameters:
@@ -147,7 +150,7 @@ paths:
   /events:
     get:
       summary: Server-sent events with live Fleet state
-      description: 'event "status" carries the /status array, and event "jobs" the recent jobs without results. Both are sent on connect and again whenever they change.'
+      description: 'event "status" carries the /status array, and event "jobs" a summary of the newest 50 jobs plus any still queued or running (id, host, action, status, created, finished, actor, error cut to 200 characters; no input, result or log; GET /jobs/{id} has the full job). Both are sent on connect and again whenever they change.'
       responses:
         '200': {description: text/event-stream}
   /tail:
@@ -168,9 +171,16 @@ paths:
         '200': {description: text/event-stream}
   /jobs:
     get:
-      summary: Latest 100 jobs, newest first; input omitted
+      summary: Latest 100 jobs, newest first; input omitted. With ?page=, numbered pages over every kept job (up to 1000)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {name: status, in: query, description: With page, schema: {type: string, enum: [queued, running, succeeded, failed, interrupted]}}
+        - {name: action, in: query, description: With page, schema: {type: string}}
+        - {name: host, in: query, description: 'With page; "panel" = jobs that ran on the Panel', schema: {type: string}}
+        - {name: upto, in: query, description: 'With page: the upto (newest job id) answered with page 1; pins later pages while jobs arrive', schema: {type: string}}
       responses:
-        '200': {description: Job array including result/error}
+        '200': {description: 'Job array including result/error. With ?page=: {items, total, page, limit, pages, upto, actions (every action in the kept jobs, for a filter)}'}
     post:
       summary: Enqueue a durable privileged operation
       description: |
@@ -425,6 +435,8 @@ components:
     bearerAuth: {type: http, scheme: bearer}
   parameters:
     ID: {name: id, in: path, required: true, schema: {type: string}}
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1}, description: 'Numbered pages from 1; without it the old unpaged answer'}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}, description: Items per page with page}
     ConsoleLog: {name: log, in: query, schema: {type: string, pattern: '^[a-f0-9]{16,64}$'}, description: 'Client-chosen random ID; stream progress to GET /logs/enroll-<log>'}
   schemas:
     Host:

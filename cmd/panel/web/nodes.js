@@ -27,10 +27,16 @@ bind('plugins', loadPlugins);
 const human = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MiB' : Math.ceil(n / 1024) + ' KiB');
 async function loadPlugins() {
   if (!$('pluginRows') || !val('node')) return;
-  const list = await api(nodePath() + 'plugins');
-  $('pluginsEmpty').hidden = list.length > 0;
+  pluginAll = await api(nodePath() + 'plugins');
+  $('pluginsEmpty').hidden = pluginAll.length > 0;
+  await pluginPages.go(pluginPages.page, true);
+}
+// Plugins arrive whole from the agent; they are shown 50 per page.
+let pluginAll = [];
+const pluginPages = $('pluginRows') && Panel.pager($('pluginRows').closest('.scroll'), async (page) => {
+  const shown = Panel.pageOf(pluginAll, page);
   $('pluginRows').replaceChildren(
-    ...list.map((p) => {
+    ...shown.items.map((p) => {
       const tr = document.createElement('tr');
       for (const text of [p.name, human(p.size), p.sha256.slice(0, 12) + '…']) {
         const td = document.createElement('td');
@@ -60,11 +66,17 @@ async function loadPlugins() {
       return tr;
     })
   );
-}
+  return shown;
+}, 'plugin_page');
 let catalogItems = [],
   catalogSeq = 0;
+// The catalog shows 50 projects per page; a new search, release filter or node starts at page 1.
+const catalogPages = $('catalogList') && Panel.pager($('catalogList').closest('.grid'), catalogPage, 'catalog_page');
 async function loadCatalog() {
-  if (!$('catalogList') || !val('node')) return;
+  if (catalogPages && val('node')) await catalogPages.go(1);
+}
+async function catalogPage(page) {
+  const none = { items: [], total: 0, page: 1, pages: 1 };
   const seq = ++catalogSeq,
     q = val('catalogQuery'),
     line = $('catalogLine').checked;
@@ -72,15 +84,15 @@ async function loadCatalog() {
   $('catalogCheck').hidden = true;
   let data;
   try {
-    data = await Panel.api('/v1/' + nodePath() + 'catalog?q=' + encodeURIComponent(q) + (line ? '&line=1' : ''));
+    data = await Panel.api('/v1/' + nodePath() + 'catalog?page=' + page + '&q=' + encodeURIComponent(q) + (line ? '&line=1' : ''));
   } catch (e) {
-    if (seq !== catalogSeq) return;
+    if (seq !== catalogSeq) return none;
     $('catalogTarget').textContent = 'โหลดแคตตาล็อกไม่ได้: ' + e.message;
     $('catalogList').replaceChildren();
     $('catalogInstall').disabled = true;
-    return;
+    return none;
   }
-  if (seq !== catalogSeq) return;
+  if (seq !== catalogSeq) return data;
   const t = data.target,
     what = t.kind === 'mod' ? 'mod (Fabric)' : 'ปลั๊กอิน';
   catalogTargetInfo = t;
@@ -97,6 +109,7 @@ async function loadCatalog() {
   );
   $('catalogInstall').disabled = catalogItems.length === 0;
   showCatalogItem();
+  return data;
 }
 let catalogTargetInfo = null;
 function showCatalogItem() {
@@ -226,13 +239,30 @@ function healthTile(label, value, sub, state) {
   d.append(l, v, s);
   return d;
 }
+// A hidden tab skips the 30 s refresh and refreshes once on return.
+const healthTick = () => (document.hidden ? document.addEventListener('visibilitychange', healthTick, { once: true }) : run(loadHealth)());
+// The charts keep their points; a refresh asks only for points since the last one (which it
+// refetches, since its 7 d bucket may still be filling).
+let healthCache = { key: '', points: [] };
+async function healthHistory(node) {
+  const key = node + '|' + healthRange,
+    last = healthCache.key === key ? healthCache.points.at(-1) : null;
+  const hist = await Panel.api('/v1/' + node + '/health/history?range=' + healthRange + (last ? '&since=' + (last.at - 1) : ''));
+  if (last) {
+    const from = hist.points[0]?.at ?? Infinity,
+      cutoff = Date.now() / 1000 - (healthRange === '7d' ? 7 * 86400 : 86400);
+    hist.points = healthCache.points.filter((p) => p.at < from && p.at >= cutoff).concat(hist.points);
+  }
+  healthCache = { key, points: hist.points };
+  return hist;
+}
 async function loadHealth() {
   if (!$('healthTiles') || !val('node')) return;
   clearTimeout(healthTimer);
-  healthTimer = setTimeout(run(loadHealth), 30000);
+  healthTimer = setTimeout(healthTick, 30000);
   const seq = ++healthSeq,
     node = 'nodes/' + encodeURIComponent(val('node'));
-  const [live, hist] = await Promise.all([Panel.api('/v1/' + node + '/health'), Panel.api('/v1/' + node + '/health/history?range=' + healthRange)]);
+  const [live, hist] = await Promise.all([Panel.api('/v1/' + node + '/health'), healthHistory(node)]);
   if (seq !== healthSeq) return;
   const b = live.bridge,
     tiles = [];
@@ -362,9 +392,17 @@ function renderWhitelist(data) {
     data.online_mode ? badge('online-mode: บัญชีแท้เท่านั้น', 'ok') : badge('online-mode ปิด: ชื่อปลอมเข้าได้', 'warn')
   );
   if (!data.enabled) state.append(' เปิดได้ที่ ติดตั้ง Minecraft → จัดการ → ตั้งค่า server');
+  whitelistAll = data.players;
+  whitelistPages.go(whitelistPages.page, true);
+  $('whitelistEmpty').hidden = data.players.length > 0;
+}
+// The whitelist arrives whole from the server; it is shown 50 players per page.
+let whitelistAll = [];
+const whitelistPages = $('whitelistRows') && Panel.pager($('whitelistRows').closest('.scroll'), async (page) => {
+  const shown = Panel.pageOf(whitelistAll, page);
   const canWrite = !!$('whitelistForm');
   $('whitelistRows').replaceChildren(
-    ...data.players.map((p) => {
+    ...shown.items.map((p) => {
       const tr = document.createElement('tr'),
         name = document.createElement('td'),
         id = document.createElement('td'),
@@ -390,8 +428,8 @@ function renderWhitelist(data) {
       return tr;
     })
   );
-  $('whitelistEmpty').hidden = data.players.length > 0;
-}
+  return shown;
+}, 'wl_page');
 async function loadWhitelist() {
   if (!$('whitelistRows') || !val('node')) return;
   const seq = ++whitelistSeq;
@@ -677,10 +715,38 @@ bind('writeItem', async () => {
   );
   inventoryData = null;
 });
+// Audit: newest first, 50 per page; the pages stay put while new records arrive (upto).
+const auditPages =
+  $('auditRows') &&
+  Panel.pager($('auditRows').closest('.scroll'), async (page, upto) => {
+    const data = await Panel.api('/v1/audit?page=' + page + (upto ? '&upto=' + upto : ''));
+    $('auditRows').replaceChildren(
+      ...data.items.map((ev) => {
+        const tr = document.createElement('tr');
+        const who = (ev.key_id || '') + (ev.on_behalf_of ? ' → ' + ev.on_behalf_of : '');
+        const result = ev.phase === 'intent' ? 'เริ่ม' : String(ev.status || ev.phase);
+        for (const text of [new Date(ev.at).toLocaleString(), who, ev.node_id || '—', ev.action, result]) {
+          const td = document.createElement('td');
+          td.textContent = text;
+          tr.append(td);
+        }
+        if (ev.phase !== 'intent' && ev.status >= 400) tr.className = 'warn';
+        tr.onclick = () => show(ev);
+        return tr;
+      })
+    );
+    return data;
+  });
+bind('auditRefresh', () => auditPages.go(1));
+
 // API keys: a table with revoke buttons, and a form of scope, node and RCON command choices.
+const keyPages = $('keyRows') && Panel.pager($('keyRows').closest('.scroll'), (page) => renderKeys(page));
 async function loadKeys() {
-  if (!$('keyRows')) return;
-  const keys = await api('keys');
+  if (keyPages) await keyPages.go(keyPages.page, true);
+}
+async function renderKeys(page) {
+  const data = await Panel.api('/v1/keys?page=' + page),
+    keys = data.items;
   const cell = (text) => {
     const td = document.createElement('td');
     td.textContent = text;
@@ -726,6 +792,7 @@ async function loadKeys() {
       return tr;
     })
   );
+  return data;
 }
 bind('keys', loadKeys);
 async function loadKeyNodes() {
@@ -941,7 +1008,7 @@ run(async () => {
     }
     nodeSelected();
   }
-  if ($('audit')) await api('audit?limit=100');
+  if ($('auditRows')) await auditPages.go();
   if ($('keyRows')) {
     await loadKeys();
     await loadKeyNodes();

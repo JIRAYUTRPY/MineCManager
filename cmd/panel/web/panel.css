@@ -1494,3 +1494,30 @@ pre.code.rcon-log:empty {
   padding: 2px var(--s3);
   font-size: var(--fs-s);
 }
+/* Numbered pages under a list (Panel.pager). */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  margin: var(--s2) 0 var(--s3);
+}
+.pager button {
+  min-width: 2.25rem;
+  padding-inline: var(--s2);
+}
+.pager button[aria-current='page'] {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.pager small {
+  margin-left: auto;
+  color: var(--text-2);
+}
+tr.warn td {
+  color: var(--warn);
+}
+#auditRows tr {
+  cursor: pointer;
+}

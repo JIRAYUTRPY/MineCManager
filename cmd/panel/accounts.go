@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/JIRAYUTRPY/MineCManager/internal/accounts"
+	"github.com/JIRAYUTRPY/MineCManager/internal/paging"
 )
 
 type browserIdentity struct{}
@@ -60,6 +62,8 @@ var originProtection = http.NewCrossOriginProtection()
 // Authorization headers remain the interface for machine clients. Cookie requests are
 // checked before dispatch, including raw uploads and the existing administrative APIs.
 func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	w, done := withGzipJSON(w, r)
+	defer done()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	web := browserAPI(r.URL.Path)
@@ -309,7 +313,20 @@ func (s *server) accountAPI(w http.ResponseWriter, r *http.Request) {
 			status = 405
 		}
 	case path == "/v1/manage/users" && r.Method == "GET":
-		result, err = s.accounts.Users(ctx)
+		var users []accounts.User
+		if users, err = s.accounts.Users(ctx); err == nil {
+			result = users
+			if p, paged, e := paging.Parse(r); e != nil {
+				http.Error(w, e.Error(), 400)
+				return
+			} else if paged {
+				// ?role= filters before paging, so the page count matches the filter.
+				if role := r.URL.Query().Get("role"); role != "" {
+					users = slices.DeleteFunc(users, func(u accounts.User) bool { return u.Role != role })
+				}
+				result = paging.Slice(p, users, nil)
+			}
+		}
 	case path == "/v1/manage/users" && r.Method == "POST":
 		var in struct {
 			Username string `json:"username"`
@@ -332,6 +349,12 @@ func (s *server) accountAPI(w http.ResponseWriter, r *http.Request) {
 		var roles []accounts.Role
 		roles, err = s.accounts.Roles(ctx)
 		result = map[string]any{"roles": roles, "assignable": s.accounts.Assignable()}
+		if p, paged, e := paging.Parse(r); e != nil {
+			http.Error(w, e.Error(), 400)
+			return
+		} else if paged && err == nil {
+			result = paging.Slice(p, roles, map[string]any{"assignable": s.accounts.Assignable()})
+		}
 	case path == "/v1/manage/roles" && r.Method == "POST" || strings.HasPrefix(path, "/v1/manage/roles/") && r.Method == "PUT":
 		var in struct {
 			Name   string   `json:"name"`

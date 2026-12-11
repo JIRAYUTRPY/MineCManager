@@ -1,13 +1,13 @@
 {{define "layout"}}<!doctype html>
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{.Page.Title}} · MineCManager</title><link rel="stylesheet" href="/assets/panel.css">
-<script defer src="/assets/app.js"></script>
-{{if eq .Page.Group "Fleet"}}<script defer src="/assets/fleet.js"></script>{{end}}
-{{if or (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "audit") (eq .Page.ID "registrations")}}<script defer src="/assets/nodes.js"></script>{{end}}
-{{if or (eq .Page.ID "roles") (eq .Page.ID "users")}}<script defer src="/assets/manage.js"></script>{{end}}
-{{if and (eq .Page.ID "overview") .User (.User.Has "admin:fleet")}}<script defer src="/assets/dashboard.js"></script>{{end}}
-{{if eq .Page.ID "cloud"}}<script defer src="/assets/hosting.js"></script>{{end}}
-{{if and (eq .Page.ID "nodes") .User (.User.Has "admin:fleet")}}<script defer src="/assets/servers.js"></script>{{end}}</head>
+<title>{{.Page.Title}} · MineCManager</title><link rel="stylesheet" href="{{asset "panel.css"}}">
+<script defer src="{{asset "app.js"}}"></script>
+{{if eq .Page.Group "Fleet"}}<script defer src="{{asset "fleet.js"}}"></script>{{end}}
+{{if or (eq .Page.Group "Minecraft") (eq .Page.ID "keys") (eq .Page.ID "audit") (eq .Page.ID "registrations")}}<script defer src="{{asset "nodes.js"}}"></script>{{end}}
+{{if or (eq .Page.ID "roles") (eq .Page.ID "users")}}<script defer src="{{asset "manage.js"}}"></script>{{end}}
+{{if and (eq .Page.ID "overview") .User (.User.Has "admin:fleet")}}<script defer src="{{asset "dashboard.js"}}"></script>{{end}}
+{{if eq .Page.ID "cloud"}}<script defer src="{{asset "hosting.js"}}"></script>{{end}}
+{{if and (eq .Page.ID "nodes") .User (.User.Has "admin:fleet")}}<script defer src="{{asset "servers.js"}}"></script>{{end}}</head>
 <body data-page="{{.Page.ID}}" data-fields="{{.Page.Fields}}" data-next="{{.Next}}" data-version="{{.RawVersion}}">
 {{if .User}}<div class="shell"><aside><div class="aside-top"><a class="brand" href="/"><span class="logo" aria-hidden="true">M</span>MineCManager</a><button id="navToggle" type="button" class="ghost nav-toggle" aria-expanded="false" aria-controls="sideNav"><span aria-hidden="true">☰</span> {{.Page.Title}}</button></div><nav id="sideNav" aria-label="เมนูหลัก">{{range .Groups}}
 <div class="nav-group"><p>{{template "navIcon" .Title}}{{.Title}}</p>{{range .Pages}}<a href="{{.Path}}" {{if eq .ID $.Page.ID}}aria-current="page"{{end}}>{{.Title}}</a>{{end}}</div>{{end}}</nav>

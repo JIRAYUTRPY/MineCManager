@@ -17,11 +17,31 @@ async function hosts() {
   );
   Panel.restore('host');
 }
-// Jobs page: rows follow the live stream; the filter applies to the last list received.
+// Jobs page: 50 per page from the Panel, filtered there (status, action, VM in the URL). The live
+// stream only updates the status of rows on screen and offers new jobs, so pages never shift.
 let jobList = [];
+const jobFilters = ['jobStatus', 'jobAction', 'jobHost'],
+  jobParam = { jobStatus: 'status', jobAction: 'action', jobHost: 'host' };
+let jobUpto = '';
+const jobPages =
+  $('jobRows') &&
+  Panel.pager($('jobRows').closest('.scroll'), async (page, upto) => {
+    const q = new URLSearchParams({ page });
+    if (upto) q.set('upto', upto);
+    for (const id of jobFilters) if (v(id)) q.set(jobParam[id], v(id));
+    const data = await Panel.api('/v1/fleet/jobs?' + q);
+    jobList = data.items;
+    if (page === 1 || !upto) jobUpto = data.upto;
+    const picked = v('jobAction');
+    $('jobAction').replaceChildren(new Option('ทั้งหมด', ''), ...data.actions.map((a) => new Option(a, a)));
+    $('jobAction').value = picked;
+    $('jobsNew').hidden = true;
+    renderJobs();
+    return data;
+  });
 function renderJobs() {
   if (!$('jobRows')) return;
-  const rows = jobList.filter((j) => !v('jobStatus') || j.status === v('jobStatus'));
+  const rows = jobList;
   $('jobRows').replaceChildren(
     ...rows.map((j) => {
       const tr = document.createElement('tr');
@@ -50,9 +70,7 @@ function renderJobs() {
   );
 }
 async function jobs() {
-  if (!$('jobRows')) return;
-  jobList = await api('jobs');
-  renderJobs();
+  if (jobPages) await jobPages.go(1);
 }
 async function job(action, input = {}, wait = false) {
   const cloud = Panel.panelJobs.includes(action);
@@ -689,15 +707,41 @@ if ($('deployZone') || $('storageName'))
     })
     .catch(() => {});
 bind('refreshJobs', jobs);
-$('jobStatus')?.addEventListener('change', renderJobs);
+for (const id of jobFilters)
+  $(id)?.addEventListener(
+    'change',
+    run(() => {
+      Panel.query.set({ [jobParam[id]]: v(id) });
+      return jobPages.go(1);
+    })
+  );
+bind('jobsNew', jobs);
 if ($('jobRows'))
   Panel.live('jobs', (list) => {
-    jobList = list;
-    renderJobs();
+    let changed = false;
+    for (const j of jobList) {
+      const now = list.find((x) => x.id === j.id);
+      if (now && (now.status !== j.status || now.error !== j.error)) Object.assign(j, now), (changed = true);
+    }
+    if (changed) renderJobs();
+    const at = list.findIndex((x) => x.id === jobUpto);
+    const fresh = jobUpto ? (at < 0 ? list.length + '+' : at) : list.length;
+    $('jobsNew').hidden = !fresh;
+    $('jobsNew').textContent = 'มีงานใหม่ ' + fresh + ' รายการ · แสดงล่าสุด';
   });
 run(async () => {
   await hosts();
   renderLive();
-  if ($('jobRows')) await jobs();
+  if ($('jobRows')) {
+    const hosts = await api('hosts');
+    $('jobHost').append(...hosts.map((h) => new Option(h.id, h.id)));
+    for (const id of jobFilters) {
+      const want = Panel.query.get(jobParam[id]);
+      if (want && id === 'jobAction') $(id).append(new Option(want, want));
+      if (want) $(id).value = want;
+    }
+    Panel.query.set(Object.fromEntries(jobFilters.map((id) => [jobParam[id], v(id)])));
+    await jobPages.go(jobPages.page, true);
+  }
   if ($('updateTarget')) await loadReleaseTargets();
 })();

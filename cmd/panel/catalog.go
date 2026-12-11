@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JIRAYUTRPY/MineCManager/internal/paging"
 )
 
 // Plugin catalog for agent nodes: Modrinth projects that fit the node's platform and Minecraft
@@ -147,6 +149,7 @@ type catalogCache struct {
 	m  map[string]struct {
 		at    time.Time
 		items []catalogItem
+		total int
 	}
 }
 
@@ -178,12 +181,18 @@ func quoteList(xs []string) string {
 
 // search lists projects for a platform/release, most downloaded first (or by relevance to q).
 func catalogSearch(ctx context.Context, t catalogTarget, query string) ([]catalogItem, error) {
+	items, _, err := catalogSearchPage(ctx, t, query, 0, 60)
+	return items, err
+}
+
+// catalogSearchPage is one page of search hits (offset, limit) and the total Modrinth reports.
+func catalogSearchPage(ctx context.Context, t catalogTarget, query string, offset, limit int) ([]catalogItem, int, error) {
 	kind := catalogKinds[t.Platform]
-	key := t.Platform + "|" + t.Version + "|" + fmt.Sprint(t.Line) + "|" + query
+	key := t.Platform + "|" + t.Version + "|" + fmt.Sprint(t.Line) + "|" + query + "|" + fmt.Sprint(offset, limit)
 	catalogResults.mu.Lock()
 	if c, ok := catalogResults.m[key]; ok && time.Since(c.at) < 10*time.Minute {
 		catalogResults.mu.Unlock()
-		return c.items, nil
+		return c.items, c.total, nil
 	}
 	catalogResults.mu.Unlock()
 	cats := []string{}
@@ -195,7 +204,7 @@ func catalogSearch(ctx context.Context, t catalogTarget, query string) ([]catalo
 	if t.Version != "" && t.Line {
 		var err error
 		if line, err = lineVersions(ctx, t.Version); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	if t.Version != "" {
@@ -209,7 +218,7 @@ func catalogSearch(ctx context.Context, t catalogTarget, query string) ([]catalo
 		facets = append(facets, []string{"server_side:required", "server_side:optional"})
 	}
 	f, _ := json.Marshal(facets)
-	q := url.Values{"facets": {string(f)}, "limit": {"60"}, "index": {"downloads"}}
+	q := url.Values{"facets": {string(f)}, "limit": {fmt.Sprint(limit)}, "offset": {fmt.Sprint(offset)}, "index": {"downloads"}}
 	if query != "" {
 		q.Set("query", query)
 		q.Set("index", "relevance")
@@ -224,9 +233,10 @@ func catalogSearch(ctx context.Context, t catalogTarget, query string) ([]catalo
 			Icon        string   `json:"icon_url"`
 			Versions    []string `json:"versions"`
 		} `json:"hits"`
+		Total int `json:"total_hits"`
 	}
 	if err := modrinthGet(ctx, "/search", q, &res); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	items := []catalogItem{}
 	for _, h := range res.Hits {
@@ -236,19 +246,22 @@ func catalogSearch(ctx context.Context, t catalogTarget, query string) ([]catalo
 		}
 		items = append(items, it)
 	}
+	res.Total = max(res.Total, offset+len(items)) // a search mock or old API may omit total_hits
 	catalogResults.mu.Lock()
 	if catalogResults.m == nil {
 		catalogResults.m = map[string]struct {
 			at    time.Time
 			items []catalogItem
+			total int
 		}{}
 	}
 	catalogResults.m[key] = struct {
 		at    time.Time
 		items []catalogItem
-	}{time.Now(), items}
+		total int
+	}{time.Now(), items, res.Total}
 	catalogResults.mu.Unlock()
-	return items, nil
+	return items, res.Total, nil
 }
 
 type catalogFile struct {
@@ -422,12 +435,28 @@ func (s *server) catalog(w http.ResponseWriter, r *http.Request, n nodeConfig, e
 	t.Kind = kind.ProjectType
 	if r.Method == http.MethodGet {
 		t.Line = r.URL.Query().Get("line") == "1"
-		items, err := catalogSearch(r.Context(), t, strings.TrimSpace(r.URL.Query().Get("q")))
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		p, paged, err := paging.Parse(r)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if !paged {
+			items, err := catalogSearch(r.Context(), t, query)
+			if err != nil {
+				http.Error(w, err.Error(), 502)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"target": t, "items": items})
+			return
+		}
+		lo, _ := p.Bounds(1 << 30)
+		items, total, err := catalogSearchPage(r.Context(), t, query, lo, p.Limit)
 		if err != nil {
 			http.Error(w, err.Error(), 502)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"target": t, "items": items})
+		writeJSON(w, 200, p.Body(items, total, map[string]any{"target": t}))
 		return
 	}
 	var in struct {
